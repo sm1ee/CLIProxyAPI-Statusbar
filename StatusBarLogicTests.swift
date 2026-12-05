@@ -98,11 +98,14 @@ struct StatusBarLogicTests {
         assert(parseClaudeProfilePlan([
             "account": ["has_claude_max": true],
             "organization": ["rate_limit_tier": "default_claude_max_20x"]
-        ]) == "Max 20x")
+        ]) == "Ultra")
+        assert(parseClaudeProfilePlan([
+            "account": ["has_claude_ultra": true]
+        ]) == "Ultra")
         assert(parseClaudeProfilePlan([
             "account": ["has_claude_max": true],
             "organization": ["rate_limit_tier": "default_claude_max_5x"]
-        ]) == "Max 5x")
+        ]) == "Max")
         assert(parseClaudeProfilePlan(["account": ["has_claude_pro": true]]) == "Pro")
         assert(parseClaudeProfilePlan([
             "account": ["has_claude_max": false, "has_claude_pro": false],

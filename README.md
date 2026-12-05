@@ -36,7 +36,7 @@ Requires macOS 13 or later and a running EasyCLIProxyAPI server. After installin
 - **Quick actions** — right-click (or Control-click) any account bar in the menu bar to open its actions menu; press `⌥⌘P` to open the main menu from anywhere.
 
 **Accounts**
-- **Multi-provider support** — official vector icons and subscription tier detection for **Claude** (`Max 20x`, `Max 5x`, `Max`, `Pro`, `Team`, `Free`), **Codex / OpenAI** (`Plus`, `Pro`, `Team`), **GitHub Copilot**, **Gemini**, **Antigravity**, **Grok (xAI)**, **Qwen**, **Kimi**, and quota plugins.
+- **Multi-provider support** — official vector icons and subscription tier detection for **Claude** (`Ultra`, `Max`, `Pro`, `Team`, `Free`), **Codex / OpenAI** (`Plus`, `Pro`, `Team`), **GitHub Copilot**, **Gemini**, **Antigravity**, **Grok (xAI)**, **Qwen**, **Kimi**, and quota plugins.
 - **Quota & pace** — 5h and Weekly remaining percentages, reset countdowns, even-pace markers, and reserve / depletion estimates.
 - **One-click controls** — click the priority pill to cycle routing priority (`Normal`, `Priority +1`, `Priority -1`); click the status pill to pause, resume, clear cooldowns, or re-authenticate.
 - **Right-click menu** — view full account details, open the dashboard, copy account or auth index, pause/resume, refresh OAuth token, reset cooldown, edit note, set custom numeric routing priority, or sign in again via OAuth.

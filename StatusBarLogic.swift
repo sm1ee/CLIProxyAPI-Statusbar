@@ -458,8 +458,8 @@ private func quotaDate(_ value: Any?) -> Date? {
 func formatPlanName(_ raw: String?) -> String? {
     guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
     let lower = trimmed.lowercased().replacingOccurrences(of: "-", with: "_")
-    if lower.contains("max_20x") || lower.contains("max 20x") { return "Max 20x" }
-    if lower.contains("max_5x") || lower.contains("max 5x") { return "Max 5x" }
+    if lower.contains("ultra") || lower.contains("max_20x") || lower.contains("max 20x") { return "Ultra" }
+    if lower.contains("max_5x") || lower.contains("max 5x") { return "Max" }
     switch lower {
     case "max", "claude_max": return "Max"
     case "pro", "claude_pro": return "Pro"
@@ -478,11 +478,6 @@ func parseClaudeProfilePlan(_ profile: [String: Any]?) -> String? {
     guard let profile else { return nil }
     let account = profile["account"] as? [String: Any]
     let org = profile["organization"] as? [String: Any]
-    if let tier = (org?["rate_limit_tier"] ?? org?["rateLimitTier"]) as? String {
-        let lower = tier.lowercased()
-        if lower.contains("20x") { return "Max 20x" }
-        if lower.contains("5x") { return "Max 5x" }
-    }
     func boolFlag(_ value: Any?) -> Bool? {
         if let flag = value as? Bool { return flag }
         if let str = value as? String {
@@ -494,11 +489,20 @@ func parseClaudeProfilePlan(_ profile: [String: Any]?) -> String? {
         }
         return nil
     }
+    if boolFlag(account?["has_claude_ultra"] ?? account?["hasClaudeUltra"]) == true {
+        return "Ultra"
+    }
+    if let tier = (org?["rate_limit_tier"] ?? org?["rateLimitTier"]) as? String {
+        let lower = tier.lowercased()
+        if lower.contains("ultra") || lower.contains("20x") { return "Ultra" }
+        if lower.contains("5x") { return "Max" }
+    }
+    let orgType = ((org?["organization_type"] ?? org?["organizationType"]) as? String ?? "").lowercased()
+    if orgType.contains("ultra") { return "Ultra" }
     let hasMax = boolFlag(account?["has_claude_max"] ?? account?["hasClaudeMax"])
     let hasPro = boolFlag(account?["has_claude_pro"] ?? account?["hasClaudePro"])
     if hasMax == true { return "Max" }
     if hasPro == true { return "Pro" }
-    let orgType = ((org?["organization_type"] ?? org?["organizationType"]) as? String ?? "").lowercased()
     let subStatus = ((org?["subscription_status"] ?? org?["subscriptionStatus"]) as? String ?? "").lowercased()
     if orgType == "claude_enterprise" && (subStatus.isEmpty || subStatus == "active") { return "Enterprise" }
     if orgType == "claude_team" && (subStatus.isEmpty || subStatus == "active") { return "Team" }
