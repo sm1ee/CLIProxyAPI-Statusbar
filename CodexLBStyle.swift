@@ -1044,6 +1044,8 @@ private final class QuotaTrack: NSView {
 
 private final class ProxyCredentialCardView: NSView {
     static let height: CGFloat = VisualStyle.accountCardHeight
+    static let extraRowHeight: CGFloat = 38
+    let cardHeight: CGFloat
     private let accountId: String
     private let contextMenuProvider: (String) -> Void
 
@@ -1078,9 +1080,14 @@ private final class ProxyCredentialCardView: NSView {
         statusAction: Selector,
         contextMenuProvider: @escaping (String) -> Void
     ) {
+        let filteredWindows = (accountQuota?.windows ?? []).filter { window in
+            (window.label != "5h" || preferences.showFiveHours) && (window.label != "Weekly" || preferences.showWeekly)
+        }
+        let thirdWindow = filteredWindows.count > 2 ? filteredWindows[2] : nil
+        self.cardHeight = thirdWindow == nil ? Self.height : Self.height + Self.extraRowHeight
         self.accountId = credential.id
         self.contextMenuProvider = contextMenuProvider
-        super.init(frame: NSRect(x: 0, y: 0, width: VisualStyle.contentWidth, height: Self.height))
+        super.init(frame: NSRect(x: 0, y: 0, width: VisualStyle.contentWidth, height: cardHeight))
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
         layer?.backgroundColor = VisualStyle.cardBackground.resolvedCG
@@ -1234,9 +1241,7 @@ private final class ProxyCredentialCardView: NSView {
             ])
             return column
         }
-        let windows = (accountQuota?.windows ?? []).filter { window in
-            (window.label != "5h" || preferences.showFiveHours) && (window.label != "Weekly" || preferences.showWeekly)
-        }
+        let windows = filteredWindows
         var columns = windows.prefix(2).map { window in
             column(window.label, value: window.remaining.map { "\(Int($0.rounded()))%" } ?? "—",
                    percent: window.remaining, reset: window.reset, pace: window.pace())
@@ -1258,13 +1263,46 @@ private final class ProxyCredentialCardView: NSView {
         quota.translatesAutoresizingMaskIntoConstraints = false
         addSubview(quota)
 
+        var thirdRowView: NSView? = nil
+        if let thirdWindow {
+            let pctText = thirdWindow.remaining.map { "\(Int($0.rounded()))%" } ?? "—"
+            let valueLabel = makeLabel(pctText, size: 11.5, weight: .semibold,
+                                       color: thirdWindow.remaining.map(quotaColor) ?? VisualStyle.textPrimary)
+            valueLabel.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+            let resetText = thirdWindow.reset.map { $0 > Date() ? "Resets in \(shortDuration($0.timeIntervalSinceNow))" : "Reset due" } ?? ""
+            let metaLabel = makeLabel(resetText, size: 10, color: VisualStyle.textMuted)
+            let header = NSStackView(views: [
+                makeLabel(thirdWindow.label, size: 11.5, weight: .medium, color: VisualStyle.textSecondary),
+                metaLabel,
+                NSView.spacer(),
+                valueLabel,
+            ])
+            header.orientation = .horizontal
+            header.alignment = .centerY
+            header.spacing = 6
+            header.translatesAutoresizingMaskIntoConstraints = false
+            let track = QuotaTrack(percent: thirdWindow.remaining, expected: thirdWindow.pace()?.expected)
+            let stack = NSStackView(views: [header, track])
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 4
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                header.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                track.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                track.heightAnchor.constraint(equalToConstant: 6),
+            ])
+            addSubview(stack)
+            thirdRowView = stack
+        }
+
         let divider = NSView()
         divider.translatesAutoresizingMaskIntoConstraints = false
         divider.wantsLayer = true
         divider.layer?.backgroundColor = VisualStyle.border.resolvedCG
         addSubview(divider)
         let requestInfo = accountUsage.map { "\(compactNumber($0.requests)) req · \(compactNumber($0.tokens)) tokens" }
-        let extraWindows = windows.count > 2 ? "+\(windows.count - 2) limits" : nil
+        let extraWindows = windows.count > 3 ? "+\(windows.count - 3) limits" : nil
         let credit = accountQuota?.resetCredits.flatMap { $0 > 0 ? "\($0) reset credits" : nil }
         let footerText = [requestInfo, accountQuota?.balance ?? credit, extraWindows].compactMap { $0 }.joined(separator: " · ")
         let providerLabel: String = {
@@ -1283,9 +1321,9 @@ private final class ProxyCredentialCardView: NSView {
         footer.translatesAutoresizingMaskIntoConstraints = false
         addSubview(footer)
         let pad = VisualStyle.cardPadding
-        NSLayoutConstraint.activate([
+        var cardConstraints: [NSLayoutConstraint] = [
             widthAnchor.constraint(equalToConstant: VisualStyle.contentWidth),
-            heightAnchor.constraint(equalToConstant: Self.height),
+            heightAnchor.constraint(equalToConstant: cardHeight),
             topRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad),
             topRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad),
             topRow.topAnchor.constraint(equalTo: topAnchor, constant: pad),
@@ -1300,7 +1338,15 @@ private final class ProxyCredentialCardView: NSView {
             footer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad),
             footer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
             footer.heightAnchor.constraint(equalToConstant: 16),
-        ])
+        ]
+        if let thirdRowView {
+            cardConstraints.append(contentsOf: [
+                thirdRowView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad),
+                thirdRowView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad),
+                thirdRowView.topAnchor.constraint(equalTo: quota.bottomAnchor, constant: 8),
+            ])
+        }
+        NSLayoutConstraint.activate(cardConstraints)
     }
 
     @available(*, unavailable)
@@ -1327,7 +1373,7 @@ private final class ProxyAccountsPanelView: RoundedPanelView {
     ) {
         let gap: CGFloat = 8
         let chrome: CGFloat = 40
-        let listHeight = cards.isEmpty ? 56 : CGFloat(cards.count) * ProxyCredentialCardView.height + CGFloat(max(0, cards.count - 1)) * gap
+        let listHeight = cards.isEmpty ? 56 : cards.reduce(CGFloat(0)) { $0 + $1.cardHeight } + CGFloat(max(0, cards.count - 1)) * gap
         let visibleHeight = min(listHeight, 4 * ProxyCredentialCardView.height + 3 * gap)
         super.init(width: VisualStyle.menuWidth, height: chrome + visibleHeight)
 
@@ -2369,9 +2415,10 @@ private final class ProxyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         if perAccount && !counted.isEmpty {
             let details = counted.compactMap { account -> String? in
                 let wins = store.quotas[account.id]?.windows ?? []
-                let shown = wins.filter { $0.label == "5h" || $0.label == "Weekly" }
-                let parts = (shown.isEmpty ? Array(wins.prefix(2)) : shown).compactMap { w -> String? in
-                    w.remaining.map { "\(w.label == "Weekly" ? "W" : w.label) \(formatQuotaPercent($0))" }
+                let shown = wins.filter { $0.label == "5h" || $0.label == "Weekly" || $0.label == "Fable / Mythos" }
+                let parts = (shown.isEmpty ? Array(wins.prefix(3)) : shown).compactMap { w -> String? in
+                    let shortLabel = w.label == "Weekly" ? "W" : (w.label == "Fable / Mythos" ? "Fable" : w.label)
+                    return w.remaining.map { "\(shortLabel) \(formatQuotaPercent($0))" }
                 }
                 guard !parts.isEmpty else { return nil }
                 let label = account.note ?? accountEmailPrefix(account.displayName) ?? account.displayName

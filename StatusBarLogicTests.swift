@@ -97,7 +97,7 @@ struct StatusBarLogicTests {
         assert(ProviderKind(rawProvider: "gemini-cli") == .gemini)
         assert(parseClaudeProfilePlan([
             "account": ["has_claude_max": true],
-            "organization": ["rate_limit_tier": "default_claude_max_20x"]
+            "organization": ["rate_limit_tier": "default_claude_max_20x", "plan_display_name": "Ultra"]
         ]) == "Ultra")
         assert(parseClaudeProfilePlan([
             "account": ["has_claude_ultra": true]
@@ -112,6 +112,52 @@ struct StatusBarLogicTests {
             "organization": ["organization_type": "claude_team", "subscription_status": "active"]
         ]) == "Team")
         assert(parseClaudeProfilePlan(["account": ["has_claude_max": false, "has_claude_pro": false]]) == "Free")
+
+        // Claude Ultra scoped Fable/Mythos weekly limit parsing (no 5h window)
+        let ultraQuota = AccountQuota(provider: "claude", json: [
+            "five_hour": NSNull(),
+            "seven_day": ["utilization": 83.0, "resets_at": "2026-12-11T14:59:59Z"],
+            "limits": [
+                ["kind": "weekly_all", "group": "weekly", "percent": 83, "percent_precise": 82.6, "resets_at": "2026-12-11T14:59:59Z"],
+                [
+                    "kind": "weekly_scoped",
+                    "group": "weekly",
+                    "percent": 100,
+                    "percent_precise": 100.0,
+                    "resets_at": "2026-12-11T14:59:59Z",
+                    "scope": ["model": ["id": NSNull(), "display_name": "Fable"]],
+                ],
+            ],
+            "claude_profile": [
+                "account": ["has_claude_max": true],
+                "organization": ["rate_limit_tier": "default_claude_max_20x", "plan_display_name": "Ultra"],
+            ],
+        ])
+        assert(ultraQuota.plan == "Ultra")
+        assert(ultraQuota.windows.count == 2)
+        assert(ultraQuota.windows[0].label == "Weekly" && ultraQuota.windows[0].remaining == 17.0)
+        assert(ultraQuota.windows[1].label == "Fable / Mythos" && ultraQuota.windows[1].remaining == 0.0)
+
+        // Claude Max 3-bucket parsing (5h + Weekly + Fable/Mythos)
+        let maxQuota = AccountQuota(provider: "claude", json: [
+            "five_hour": ["utilization": 25.0, "resets_at": "2026-12-06T12:00:00Z"],
+            "seven_day": ["utilization": 40.0, "resets_at": "2026-12-11T14:59:59Z"],
+            "limits": [
+                ["kind": "session", "group": "session", "percent": 25, "resets_at": "2026-12-06T12:00:00Z"],
+                ["kind": "weekly_all", "group": "weekly", "percent": 40, "resets_at": "2026-12-11T14:59:59Z"],
+                [
+                    "kind": "weekly_scoped",
+                    "group": "weekly",
+                    "percent": 60,
+                    "resets_at": "2026-12-11T14:59:59Z",
+                    "scope": ["model": ["display_name": "Fable"]],
+                ],
+            ],
+        ])
+        assert(maxQuota.windows.count == 3)
+        assert(maxQuota.windows[0].label == "5h" && maxQuota.windows[0].remaining == 75.0)
+        assert(maxQuota.windows[1].label == "Weekly" && maxQuota.windows[1].remaining == 60.0)
+        assert(maxQuota.windows[2].label == "Fable / Mythos" && maxQuota.windows[2].remaining == 40.0)
         let codexCred = CredentialSummary(json: [
             "name": "codex.json", "provider": "codex", "email": "bob@example.com", "chatgpt_plan_type": "plus"
         ], position: 0)

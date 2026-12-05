@@ -37,7 +37,7 @@ Requires macOS 13 or later and a running EasyCLIProxyAPI server. After installin
 
 **Accounts**
 - **Multi-provider support** — official vector icons and subscription tier detection for **Claude** (`Ultra`, `Max`, `Pro`, `Team`, `Free`), **Codex / OpenAI** (`Plus`, `Pro`, `Team`), **GitHub Copilot**, **Gemini**, **Antigravity**, **Grok (xAI)**, **Qwen**, **Kimi**, and quota plugins.
-- **Quota & pace** — 5h and Weekly remaining percentages, reset countdowns, even-pace markers, and reserve / depletion estimates.
+- **Quota & pace** — 5h, Weekly, and scoped model limits (such as Claude `Fable / Mythos` 50% weekly caps on Ultra/Max) with remaining percentages, reset countdowns, even-pace markers, and reserve / depletion estimates.
 - **One-click controls** — click the priority pill to cycle routing priority (`Normal`, `Priority +1`, `Priority -1`); click the status pill to pause, resume, clear cooldowns, or re-authenticate.
 - **Right-click menu** — view full account details, open the dashboard, copy account or auth index, pause/resume, refresh OAuth token, reset cooldown, edit note, set custom numeric routing priority, or sign in again via OAuth.
 - **Header filters** — live in-menu refresh, automatic multi-provider filter chip (`All` / `Claude` / `Codex` / …), sort order cycling, and a needs-attention filter.

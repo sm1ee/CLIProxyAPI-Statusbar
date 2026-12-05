@@ -369,11 +369,41 @@ struct AccountQuota: Equatable {
                 ("five_hour", "5h", 18_000.0), ("seven_day", "Weekly", 604_800.0),
                 ("seven_day_opus", "Opus", 604_800.0), ("seven_day_sonnet", "Sonnet", 604_800.0),
                 ("seven_day_cowork", "Cowork", 604_800.0), ("seven_day_oauth_apps", "OAuth apps", 604_800.0),
-                ("iguana_necktie", "Fable", 604_800.0)
+                ("iguana_necktie", "Fable / Mythos", 604_800.0)
             ] {
                 guard let row = json[key] as? [String: Any] else { continue }
                 let left = remaining(row["utilization"])
                 let reset = quotaDate(row["resets_at"] ?? row["resetsAt"])
+                if left != nil || reset != nil {
+                    rows.append(QuotaWindow(label: label, remaining: left, reset: reset, duration: duration))
+                }
+            }
+            for entry in json["limits"] as? [[String: Any]] ?? [] {
+                let kind = (entry["kind"] as? String ?? "").lowercased()
+                let group = (entry["group"] as? String ?? "").lowercased()
+                let scope = entry["scope"] as? [String: Any]
+                let model = scope?["model"] as? [String: Any]
+                let rawModelName = ((model?["display_name"] ?? model?["displayName"] ?? model?["id"]) as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let label: String?
+                let duration: Double?
+                if let rawModelName, !rawModelName.isEmpty {
+                    label = rawModelName.lowercased() == "fable" ? "Fable / Mythos" : rawModelName
+                    duration = (group == "weekly" || kind.contains("weekly")) ? 604_800.0
+                        : (group == "session" || kind.contains("session")) ? 18_000.0 : nil
+                } else if kind == "session" && !rows.contains(where: { $0.label == "5h" }) {
+                    label = "5h"
+                    duration = 18_000.0
+                } else if kind == "weekly_all" && !rows.contains(where: { $0.label == "Weekly" }) {
+                    label = "Weekly"
+                    duration = 604_800.0
+                } else {
+                    label = nil
+                    duration = nil
+                }
+                guard let label, !rows.contains(where: { $0.label.lowercased() == label.lowercased() }) else { continue }
+                let left = remaining(entry["percent_precise"] ?? entry["percentPrecise"] ?? entry["percent"])
+                let reset = quotaDate(entry["resets_at"] ?? entry["resetsAt"])
                 if left != nil || reset != nil {
                     rows.append(QuotaWindow(label: label, remaining: left, reset: reset, duration: duration))
                 }
@@ -488,6 +518,10 @@ func parseClaudeProfilePlan(_ profile: [String: Any]?) -> String? {
             }
         }
         return nil
+    }
+    if let displayName = (org?["plan_display_name"] ?? org?["planDisplayName"]) as? String,
+       let formatted = formatPlanName(displayName) {
+        return formatted
     }
     if boolFlag(account?["has_claude_ultra"] ?? account?["hasClaudeUltra"]) == true {
         return "Ultra"
