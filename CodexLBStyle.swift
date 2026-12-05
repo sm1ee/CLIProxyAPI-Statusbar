@@ -1042,9 +1042,86 @@ private final class QuotaTrack: NSView {
     }
 }
 
+/// Reset-credit action button matching codex-lb-statusbar: reads as a clean link at rest and becomes a tinted pill on hover.
+private final class ResetCreditButton: NSButton {
+    let accountId: String
+    let resetOption: QuotaResetOption
+    private var hoverTrackingArea: NSTrackingArea?
+
+    init(
+        option: QuotaResetOption,
+        accountId: String,
+        target: AnyObject?,
+        action: Selector?,
+        enabled: Bool,
+        busy: Bool
+    ) {
+        self.accountId = accountId
+        self.resetOption = option
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        isBordered = false
+        setButtonType(.momentaryChange)
+        self.target = target
+        self.action = action
+        isEnabled = enabled
+        alphaValue = busy ? 0.55 : 1
+        wantsLayer = true
+        layer?.cornerRadius = 9
+        let color = enabled ? VisualStyle.blue : VisualStyle.textMuted
+        let symbol = NSImage(systemSymbolName: "arrow.counterclockwise", accessibilityDescription: nil)
+        image = symbol?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9.5, weight: .semibold))
+        imagePosition = .imageLeading
+        imageHugsTitle = true
+        contentTintColor = color
+        let titleText = busy ? "Resetting..." : option.buttonTitle
+        attributedTitle = NSAttributedString(string: titleText, attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+            .foregroundColor: color,
+        ])
+        setAccessibilityLabel(titleText)
+        heightAnchor.constraint(equalToConstant: 18).isActive = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let size = super.intrinsicContentSize
+        return NSSize(width: size.width + 12, height: 18)
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if isEnabled {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+
+    override func updateTrackingAreas() {
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+        }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        hoverTrackingArea = area
+        super.updateTrackingAreas()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard isEnabled else { return }
+        layer?.backgroundColor = VisualStyle.blue.withAlphaComponent(0.16).resolvedCG
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        layer?.backgroundColor = nil
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+}
+
 private final class ProxyCredentialCardView: NSView {
     static let height: CGFloat = VisualStyle.accountCardHeight
     static let extraRowHeight: CGFloat = 38
+    static let resetRowHeight: CGFloat = 26
     let cardHeight: CGFloat
     private let accountId: String
     private let contextMenuProvider: (String) -> Void
@@ -1078,13 +1155,17 @@ private final class ProxyCredentialCardView: NSView {
         actionTarget: AnyObject,
         priorityAction: Selector,
         statusAction: Selector,
+        resetAction: Selector? = nil,
         contextMenuProvider: @escaping (String) -> Void
     ) {
         let filteredWindows = (accountQuota?.windows ?? []).filter { window in
             (window.label != "5h" || preferences.showFiveHours) && (window.label != "Weekly" || preferences.showWeekly)
         }
         let thirdWindow = filteredWindows.count > 2 ? filteredWindows[2] : nil
-        self.cardHeight = thirdWindow == nil ? Self.height : Self.height + Self.extraRowHeight
+        let resetOptions = credential.disabled ? [] : (accountQuota?.resetOptions ?? [])
+        self.cardHeight = Self.height
+            + (thirdWindow == nil ? 0 : Self.extraRowHeight)
+            + (resetOptions.isEmpty ? 0 : Self.resetRowHeight)
         self.accountId = credential.id
         self.contextMenuProvider = contextMenuProvider
         super.init(frame: NSRect(x: 0, y: 0, width: VisualStyle.contentWidth, height: cardHeight))
@@ -1099,6 +1180,7 @@ private final class ProxyCredentialCardView: NSView {
         let priorityBusy = mutation == .priority
         let statusBusy = mutation == .status || mutation == .cooldown || mutation == .refresh
         let reauthBusy = mutation == .reauth
+        let resetBusy = mutation == .resetCredit
 
         let providerIcon = ProviderIconView(kind: credential.providerKind, size: 18)
         let title = makeLabel(credential.displayName, size: 13, weight: .semibold)
@@ -1296,6 +1378,46 @@ private final class ProxyCredentialCardView: NSView {
             thirdRowView = stack
         }
 
+        var resetRowView: NSView? = nil
+        if !resetOptions.isEmpty {
+            let canReset = !offline && !controlsBusy && !isRefreshing && resetAction != nil
+            var rowViews: [NSView] = resetOptions.map { option in
+                let button = ResetCreditButton(
+                    option: option,
+                    accountId: credential.id,
+                    target: canReset ? actionTarget : nil,
+                    action: canReset ? resetAction : nil,
+                    enabled: canReset,
+                    busy: resetBusy
+                )
+                var tipParts = [option.detailText]
+                if case .claudeGrant(_, _, _, let rawLabel) = option.kind, !rawLabel.isEmpty {
+                    tipParts.append(rawLabel)
+                }
+                if let exp = option.expiresAt {
+                    let df = DateFormatter()
+                    df.dateFormat = "MMM d"
+                    tipParts.append("Expires \(df.string(from: exp))")
+                }
+                button.toolTip = tipParts.joined(separator: " · ")
+                return button
+            }
+            rowViews.append(NSView.spacer())
+            if let earliest = resetOptions.compactMap(\.expiresAt).min() {
+                let df = DateFormatter()
+                df.dateFormat = "MMM d"
+                let expLabel = makeLabel("Exp \(df.string(from: earliest))", size: 10, color: VisualStyle.textMuted)
+                rowViews.append(expLabel)
+            }
+            let row = NSStackView(views: rowViews)
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = 6
+            row.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(row)
+            resetRowView = row
+        }
+
         let divider = NSView()
         divider.translatesAutoresizingMaskIntoConstraints = false
         divider.wantsLayer = true
@@ -1303,7 +1425,7 @@ private final class ProxyCredentialCardView: NSView {
         addSubview(divider)
         let requestInfo = accountUsage.map { "\(compactNumber($0.requests)) req · \(compactNumber($0.tokens)) tokens" }
         let extraWindows = windows.count > 3 ? "+\(windows.count - 3) limits" : nil
-        let credit = accountQuota?.resetCredits.flatMap { $0 > 0 ? "\($0) reset credits" : nil }
+        let credit = resetOptions.isEmpty ? accountQuota?.resetCredits.flatMap { $0 > 0 ? "\($0) reset credits" : nil } : nil
         let footerText = [requestInfo, accountQuota?.balance ?? credit, extraWindows].compactMap { $0 }.joined(separator: " · ")
         let providerLabel: String = {
             let base = credential.providerKind.displayName
@@ -1346,6 +1468,14 @@ private final class ProxyCredentialCardView: NSView {
                 thirdRowView.topAnchor.constraint(equalTo: quota.bottomAnchor, constant: 8),
             ])
         }
+        if let resetRowView {
+            cardConstraints.append(contentsOf: [
+                resetRowView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad - 4),
+                resetRowView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad),
+                resetRowView.bottomAnchor.constraint(equalTo: divider.topAnchor, constant: -6),
+                resetRowView.heightAnchor.constraint(equalToConstant: 20),
+            ])
+        }
         NSLayoutConstraint.activate(cardConstraints)
     }
 
@@ -1374,7 +1504,9 @@ private final class ProxyAccountsPanelView: RoundedPanelView {
         let gap: CGFloat = 8
         let chrome: CGFloat = 40
         let listHeight = cards.isEmpty ? 56 : cards.reduce(CGFloat(0)) { $0 + $1.cardHeight } + CGFloat(max(0, cards.count - 1)) * gap
-        let visibleHeight = min(listHeight, 4 * ProxyCredentialCardView.height + 3 * gap)
+        let firstFour = cards.prefix(4)
+        let fourCardHeight = firstFour.isEmpty ? 56 : firstFour.reduce(CGFloat(0)) { $0 + $1.cardHeight } + CGFloat(max(0, firstFour.count - 1)) * gap
+        let visibleHeight = min(listHeight, fourCardHeight)
         super.init(width: VisualStyle.menuWidth, height: chrome + visibleHeight)
 
         let refreshControl: NSView
@@ -1885,6 +2017,7 @@ private final class ProxyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
                 actionTarget: self,
                 priorityAction: #selector(cyclePriority(_:)),
                 statusAction: #selector(toggleStatus(_:)),
+                resetAction: #selector(triggerQuotaReset(_:)),
                 contextMenuProvider: { [weak self] accountId in
                     self?.showAccountMenu(accountId)
                 }
@@ -2467,6 +2600,16 @@ private final class ProxyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
             menu.addItem(action(account.inCooldown ? "Clear Cooldown" : "Reset Cooldown", "clock.arrow.circlepath",
                                 #selector(resetCooldown(_:)), payload: account, enabled: canWrite))
         }
+        let resetOptions = account.disabled ? [] : (store.quotas[account.id]?.resetOptions ?? [])
+        if !resetOptions.isEmpty {
+            menu.addItem(.separator())
+            for option in resetOptions {
+                menu.addItem(action("\(option.buttonTitle)…", "arrow.counterclockwise",
+                                    #selector(triggerQuotaResetFromMenu(_:)),
+                                    payload: (account, option), enabled: canWrite))
+            }
+        }
+        menu.addItem(.separator())
         menu.addItem(action("Edit Account Note…", "pencil", #selector(editNote(_:)), payload: account, enabled: canWrite))
         menu.addItem(action("Set Routing Priority…", "arrow.up.arrow.down", #selector(editPriority(_:)), payload: account, enabled: canWrite))
         if ["claude", "anthropic", "codex", "openai", "copilot"].contains(account.provider.lowercased()) {
@@ -2580,6 +2723,70 @@ private final class ProxyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
             do { try await store.resetCooldown(account) }
             catch { showMessage("Cooldown reset failed", error.localizedDescription) }
         }
+    }
+
+    @objc private func triggerQuotaReset(_ sender: ResetCreditButton) {
+        guard let account = credential(withId: sender.accountId) else { return }
+        let option = sender.resetOption
+        afterMenuCloses { [weak self] in
+            self?.confirmAndConsumeQuotaReset(account: account, option: option)
+        }
+    }
+
+    @objc private func triggerQuotaResetFromMenu(_ sender: NSMenuItem) {
+        guard let (account, option) = sender.representedObject as? (CredentialSummary, QuotaResetOption) else { return }
+        afterMenuCloses { [weak self] in
+            self?.confirmAndConsumeQuotaReset(account: account, option: option)
+        }
+    }
+
+    private func confirmAndConsumeQuotaReset(account: CredentialSummary, option: QuotaResetOption) {
+        var lines = [
+            option.detailText,
+            "Remaining: \(option.remainingCount) credit\(option.remainingCount == 1 ? "" : "s")",
+        ]
+        if let exp = option.expiresAt {
+            lines.append("Expires: \(DateFormatter.localizedString(from: exp, dateStyle: .medium, timeStyle: .short))")
+        }
+        if case .claudeGrant(_, _, _, let label) = option.kind, !label.isEmpty {
+            lines.append("\n\(label)")
+        }
+        lines.append("\nSpending a reset credit cannot be undone.")
+        guard confirmAction(
+            title: "\(option.shortTitle) for \(account.displayName)?",
+            detail: lines.joined(separator: "\n"),
+            confirmTitle: option.shortTitle
+        ) else { return }
+        let requestID = UUID().uuidString
+        Task {
+            await redeemQuotaReset(account: account, option: option, requestID: requestID)
+        }
+    }
+
+    private func redeemQuotaReset(account: CredentialSummary, option: QuotaResetOption, requestID: String) async {
+        do {
+            let summary = try await store.consumeQuotaReset(account, option: option, requestID: requestID)
+            showMessage("\(option.shortTitle) complete", "\(account.displayName)\n\(summary)")
+        } catch {
+            if confirmAction(
+                title: "\(option.shortTitle) failed",
+                detail: "\(error.localizedDescription)\n\nRetry safely with the same request ID?",
+                confirmTitle: "Retry"
+            ) {
+                await redeemQuotaReset(account: account, option: option, requestID: requestID)
+            }
+        }
+    }
+
+    private func confirmAction(title: String, detail: String, confirmTitle: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: confirmTitle)
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     @objc private func editNote(_ sender: NSMenuItem) {

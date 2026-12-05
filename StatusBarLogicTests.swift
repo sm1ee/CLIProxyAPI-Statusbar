@@ -158,6 +158,78 @@ struct StatusBarLogicTests {
         assert(maxQuota.windows[0].label == "5h" && maxQuota.windows[0].remaining == 75.0)
         assert(maxQuota.windows[1].label == "Weekly" && maxQuota.windows[1].remaining == 60.0)
         assert(maxQuota.windows[2].label == "Fable / Mythos" && maxQuota.windows[2].remaining == 40.0)
+
+        // Claude cedar_ember reset grants (Full + Fable, grouped & filtered)
+        let testNow = ISO8601DateFormatter().date(from: "2026-12-06T00:00:00Z")!
+        let claudeWithResets = AccountQuota(provider: "claude", json: [
+            "seven_day": ["utilization": 83.0, "resets_at": "2026-12-11T14:59:59Z"],
+            "claude_profile": [
+                "account": ["has_claude_max": true],
+                "organization": ["uuid": "11111111-2222-3333-4444-555555555555", "plan_display_name": "Ultra"],
+            ],
+            "cedar_ember": [
+                "eligible": true,
+                "at_limit": false,
+                "next_grant_id": "full-reset-2611",
+                "grants": [
+                    [
+                        "id": "full-reset-2611",
+                        "label": "One full limit reset",
+                        "resets_total": 1, "resets_left": 1,
+                        "ends_at": "2026-12-10T22:00:00Z",
+                        "clears": ["seven_day", "seven_day_overage_included"],
+                        "paused": false, "usable_now": true, "use_requires_limit": false,
+                    ],
+                    [
+                        "id": "launch-2610-fable",
+                        "label": "One Fable reset",
+                        "resets_total": 1, "resets_left": 1,
+                        "ends_at": "2027-03-09T07:59:00Z",
+                        "clears": ["seven_day_overage_included"],
+                        "paused": false, "usable_now": true, "use_requires_limit": false,
+                    ],
+                    [
+                        "id": "launch-2610-fable-6mo",
+                        "label": "One more Fable reset",
+                        "resets_total": 1, "resets_left": 1,
+                        "ends_at": "2027-04-09T07:59:00Z",
+                        "clears": ["seven_day_overage_included"],
+                        "paused": false, "usable_now": true, "use_requires_limit": false,
+                    ],
+                    [
+                        "id": "used-grant",
+                        "resets_total": 1, "resets_left": 0,
+                        "clears": ["seven_day"],
+                        "paused": false, "usable_now": false, "use_requires_limit": false,
+                    ],
+                ],
+            ],
+        ], now: testNow)
+        assert(claudeWithResets.resetOptions.count == 2)
+        assert(claudeWithResets.resetOptions[0].buttonTitle == "Reset Full (1)")
+        assert(claudeWithResets.resetOptions[1].buttonTitle == "Reset Fable (2)")
+        assert(claudeWithResets.resetCredits == 3)
+        if case .claudeGrant(let gid, let org, _, _) = claudeWithResets.resetOptions[0].kind {
+            assert(gid == "full-reset-2611" && org == "11111111-2222-3333-4444-555555555555")
+        } else { assertionFailure("Expected claudeGrant") }
+
+        // Codex rate-limit reset credits (picks earliest-expiring credit_id)
+        let codexWithResets = AccountQuota(provider: "codex", json: [
+            "rate_limit": ["primary_window": ["limit_window_seconds": 18000, "used_percent": 90.0]],
+            "rate_limit_reset_credits": [
+                "available_count": 2,
+                "credits": [
+                    ["id": "cred_later", "status": "available", "expires_at": "2027-02-01T00:00:00Z"],
+                    ["id": "cred_soonest", "status": "available", "expires_at": "2026-12-20T00:00:00Z"],
+                    ["id": "cred_expired", "status": "available", "expires_at": "2026-11-01T00:00:00Z"],
+                ],
+            ],
+        ], now: testNow)
+        assert(codexWithResets.resetOptions.count == 1)
+        assert(codexWithResets.resetOptions[0].buttonTitle == "Reset Quota (2)")
+        if case .codexCredit(let cid) = codexWithResets.resetOptions[0].kind {
+            assert(cid == "cred_soonest")
+        } else { assertionFailure("Expected codexCredit") }
         let codexCred = CredentialSummary(json: [
             "name": "codex.json", "provider": "codex", "email": "bob@example.com", "chatgpt_plan_type": "plus"
         ], position: 0)

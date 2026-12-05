@@ -351,12 +351,28 @@ func shortDuration(_ seconds: TimeInterval) -> String {
     return "\(minutes)m"
 }
 
+enum QuotaResetKind: Equatable {
+    case claudeGrant(grantID: String, organizationID: String?, clears: [String], label: String)
+    case codexCredit(creditID: String?)
+}
+
+struct QuotaResetOption: Equatable {
+    let id: String
+    let buttonTitle: String
+    let shortTitle: String
+    let detailText: String
+    let remainingCount: Int
+    let expiresAt: Date?
+    let kind: QuotaResetKind
+}
+
 struct AccountQuota: Equatable {
     let windows: [QuotaWindow]
     let plan: String?
     let balance: String?
     let resetCredits: Int?
     let creditExpiry: Date?
+    let resetOptions: [QuotaResetOption]
 
     init(provider: String, json: [String: Any], now: Date = Date()) {
         var rows: [QuotaWindow] = []
@@ -461,11 +477,194 @@ struct AccountQuota: Equatable {
         let credits = json["credits"] as? [String: Any]
         balance = credits?["unlimited"] as? Bool == true ? "Unlimited"
             : quotaNumber(credits?["balance"]).map { "\($0.formatted()) credits" }
+
+        let claudeOrgID = ((claudeProfile?["organization"] as? [String: Any])?["uuid"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedClaudeResets = (provider == "claude" || provider == "anthropic")
+            ? parseClaudeResetOptions(json["cedar_ember"] as? [String: Any], organizationID: claudeOrgID, now: now)
+            : []
+        let parsedCodexReset = (provider == "codex" || provider == "openai")
+            ? parseCodexResetOption((json["rate_limit_reset_credits"] ?? json["rateLimitResetCredits"]) as? [String: Any], now: now)
+            : nil
+
+        let combinedOptions = parsedClaudeResets + (parsedCodexReset.map { [$0] } ?? [])
+        resetOptions = combinedOptions
+
         let reset = (json["rate_limit_reset_credits"] ?? json["rateLimitResetCredits"]) as? [String: Any]
-        resetCredits = (reset?["available_count"] ?? reset?["availableCount"]) as? Int
+        let codexCount = (reset?["applicable_available_count"] ?? reset?["applicableAvailableCount"]
+            ?? reset?["available_count"] ?? reset?["availableCount"]).flatMap(quotaInt)
+        let claudeCount = parsedClaudeResets.isEmpty ? nil : parsedClaudeResets.reduce(0) { $0 + $1.remainingCount }
+        resetCredits = claudeCount ?? codexCount
+
         let items = (reset?["credits"] ?? reset?["items"]) as? [[String: Any]] ?? []
-        creditExpiry = items.filter { ($0["status"] as? String) == "available" }.compactMap { quotaDate($0["expires_at"] ?? $0["expiresAt"]) }.filter { $0 > now }.min()
+        let codexExpiry = items.filter { ($0["status"] as? String ?? "available") == "available" }
+            .compactMap { quotaDate($0["expires_at"] ?? $0["expiresAt"]) }
+            .filter { $0 > now }.min()
+        let claudeExpiry = parsedClaudeResets.compactMap(\.expiresAt).filter { $0 > now }.min()
+        creditExpiry = claudeExpiry ?? codexExpiry
     }
+}
+
+private func quotaInt(_ value: Any?) -> Int? {
+    if let i = value as? Int { return i }
+    if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+        return number.intValue
+    }
+    if let str = value as? String { return Int(str.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    return nil
+}
+
+private func quotaBool(_ value: Any?) -> Bool? {
+    if let flag = value as? Bool { return flag }
+    if let str = value as? String {
+        switch str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "true", "1", "yes": return true
+        case "false", "0", "no": return false
+        default: return nil
+        }
+    }
+    return nil
+}
+
+/// Parses Anthropic's `cedar_ember` reset-grant block into grouped, actionable reset buttons
+/// (e.g. "Reset Full" for Weekly+Fable grants and "Reset Fable" for Fable-only grants).
+func parseClaudeResetOptions(_ block: [String: Any]?, organizationID: String?, now: Date = Date()) -> [QuotaResetOption] {
+    guard let block, quotaBool(block["eligible"]) == true else { return [] }
+    if let cooldown = quotaDate(block["cooldown_until"] ?? block["cooldownUntil"]), cooldown > now {
+        return []
+    }
+    let atLimit = quotaBool(block["at_limit"] ?? block["atLimit"]) ?? false
+    let nextGrantID = (block["next_grant_id"] ?? block["nextGrantId"]) as? String
+    let rawGrants = block["grants"] as? [[String: Any]] ?? []
+
+    struct UsableGrant {
+        let id: String
+        let label: String
+        let resetsLeft: Int
+        let clears: [String]
+        let endsAt: Date?
+        let shortTitle: String
+        let detailText: String
+        let sortRank: Int
+    }
+
+    var usable: [UsableGrant] = []
+    for raw in rawGrants {
+        guard let id = (raw["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { continue }
+        guard let left = quotaInt(raw["resets_left"] ?? raw["resetsLeft"]), left > 0 else { continue }
+        if quotaBool(raw["paused"]) == true { continue }
+        guard quotaBool(raw["usable_now"] ?? raw["usableNow"]) == true else { continue }
+        let requiresLimit = quotaBool(raw["use_requires_limit"] ?? raw["useRequiresLimit"]) ?? true
+        if requiresLimit && !atLimit { continue }
+        if let starts = quotaDate(raw["starts_at"] ?? raw["startsAt"]), starts > now { continue }
+        let ends = quotaDate(raw["ends_at"] ?? raw["endsAt"])
+        if let ends, ends <= now { continue }
+
+        let clears = (raw["clears"] as? [String] ?? []).map { $0.lowercased() }
+        let label = ((raw["label"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let clearsWeekly = clears.contains("seven_day")
+        let clearsFable = clears.contains("seven_day_overage_included")
+        let clearsFiveHour = clears.contains("five_hour")
+
+        let shortTitle: String
+        let detailText: String
+        let rank: Int
+        if clearsWeekly && clearsFable {
+            shortTitle = "Reset Full"
+            detailText = "Clears Weekly + Fable / Mythos limits"
+            rank = 0
+        } else if clearsWeekly {
+            shortTitle = "Reset Weekly"
+            detailText = clearsFiveHour ? "Clears 5h + Weekly limits" : "Clears Weekly limit"
+            rank = 1
+        } else if clearsFable {
+            shortTitle = "Reset Fable"
+            detailText = "Clears Fable / Mythos cap"
+            rank = 2
+        } else if clearsFiveHour {
+            shortTitle = "Reset 5h"
+            detailText = "Clears 5h session limit"
+            rank = 3
+        } else {
+            shortTitle = "Reset Quota"
+            detailText = label.isEmpty ? "Resets active rate limit" : label
+            rank = 4
+        }
+        usable.append(UsableGrant(
+            id: id, label: label, resetsLeft: left, clears: clears,
+            endsAt: ends, shortTitle: shortTitle, detailText: detailText, sortRank: rank
+        ))
+    }
+
+    // Group grants of the same reset type (e.g. multiple Fable resets) so each button stays clean,
+    // preferring `next_grant_id` or earliest expiry as the concrete grant to redeem first.
+    var grouped: [String: [UsableGrant]] = [:]
+    var order: [String] = []
+    for grant in usable.sorted(by: { lhs, rhs in
+        if lhs.sortRank != rhs.sortRank { return lhs.sortRank < rhs.sortRank }
+        if lhs.id == nextGrantID { return true }
+        if rhs.id == nextGrantID { return false }
+        let a = lhs.endsAt ?? .distantFuture
+        let b = rhs.endsAt ?? .distantFuture
+        if a != b { return a < b }
+        return lhs.id < rhs.id
+    }) {
+        if grouped[grant.shortTitle] == nil {
+            order.append(grant.shortTitle)
+            grouped[grant.shortTitle] = []
+        }
+        grouped[grant.shortTitle]?.append(grant)
+    }
+
+    return order.compactMap { title in
+        guard let list = grouped[title], let chosen = list.first else { return nil }
+        let totalLeft = list.reduce(0) { $0 + $1.resetsLeft }
+        let earliestExpiry = list.compactMap(\.endsAt).min()
+        return QuotaResetOption(
+            id: "claude:\(chosen.id)",
+            buttonTitle: "\(chosen.shortTitle) (\(totalLeft))",
+            shortTitle: chosen.shortTitle,
+            detailText: chosen.detailText,
+            remainingCount: totalLeft,
+            expiresAt: earliestExpiry,
+            kind: .claudeGrant(
+                grantID: chosen.id,
+                organizationID: organizationID,
+                clears: chosen.clears,
+                label: chosen.label
+            )
+        )
+    }
+}
+
+/// Parses OpenAI / ChatGPT Codex `rate_limit_reset_credits` payload and selects the earliest-expiring credit ID.
+func parseCodexResetOption(_ payload: [String: Any]?, now: Date = Date()) -> QuotaResetOption? {
+    guard let payload else { return nil }
+    let items = (payload["credits"] ?? payload["items"]) as? [[String: Any]] ?? []
+    var availableItems: [(id: String?, expiry: Date?)] = []
+    for item in items {
+        let status = ((item["status"] as? String) ?? "available").lowercased()
+        guard status == "available" else { continue }
+        let expiry = quotaDate(item["expires_at"] ?? item["expiresAt"])
+        if let expiry, expiry <= now { continue }
+        let creditID = ((item["credit_id"] ?? item["creditId"] ?? item["id"]) as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        availableItems.append((creditID?.isEmpty == true ? nil : creditID, expiry))
+    }
+    availableItems.sort { ($0.expiry ?? .distantFuture) < ($1.expiry ?? .distantFuture) }
+    let count = quotaInt(payload["applicable_available_count"] ?? payload["applicableAvailableCount"]
+        ?? payload["available_count"] ?? payload["availableCount"]) ?? availableItems.count
+    guard count > 0 else { return nil }
+    let earliest = availableItems.first
+    return QuotaResetOption(
+        id: "codex",
+        buttonTitle: "Reset Quota (\(count))",
+        shortTitle: "Reset Quota",
+        detailText: "Consumes 1 ChatGPT / Codex rate-limit reset credit",
+        remainingCount: count,
+        expiresAt: earliest?.expiry,
+        kind: .codexCredit(creditID: earliest?.id)
+    )
 }
 
 private func quotaNumber(_ value: Any?) -> Double? {

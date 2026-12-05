@@ -269,8 +269,9 @@ final class ProxyClient: @unchecked Sendable {
         var header = ["Authorization": "Bearer $TOKEN$", "Accept": "application/json"]
         switch providerLower {
         case "claude", "anthropic":
-            url = "https://api.anthropic.com/api/oauth/usage"
+            url = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1"
             header["anthropic-beta"] = "oauth-2025-04-20"
+            header["User-Agent"] = "claude-cli/2.1.321 (external, cli)"
         case "codex", "openai":
             url = "https://chatgpt.com/backend-api/wham/usage"
             header["ChatGPT-Account-Id"] = credential.accountID
@@ -281,24 +282,159 @@ final class ProxyClient: @unchecked Sendable {
         default: return nil
         }
         let requestHeaders = header
+        var codexCreditHeaders = header
+        codexCreditHeaders["OpenAI-Beta"] = "codex-1"
+        codexCreditHeaders["Originator"] = "Codex Desktop"
+        let finalCodexCreditHeaders = codexCreditHeaders
         async let usageTask = providerPayload(index: index, url: url, header: requestHeaders, revision: revision)
         async let claudeProfileTask: [String: Any]? = ["claude", "anthropic"].contains(providerLower)
             ? (try? await providerPayload(index: index, url: "https://api.anthropic.com/api/oauth/profile", header: requestHeaders, revision: revision))
             : nil
         async let codexCreditsTask: [String: Any]? = ["codex", "openai"].contains(providerLower)
-            ? (try? await providerPayload(index: index, url: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits", header: requestHeaders, revision: revision))
+            ? (try? await providerPayload(index: index, url: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits", header: finalCodexCreditHeaders, revision: revision))
             : nil
         var quotaJSON = try await usageTask
         if let profile = await claudeProfileTask {
             quotaJSON["claude_profile"] = profile
         }
         if let credits = await codexCreditsTask,
-           credits["available_count"] != nil || credits["availableCount"] != nil {
+           credits["available_count"] != nil || credits["availableCount"] != nil || credits["credits"] != nil || credits["items"] != nil {
             quotaJSON["rate_limit_reset_credits"] = credits
         }
         let quota = AccountQuota(provider: providerLower, json: quotaJSON)
         guard !quota.windows.isEmpty else { throw ProxyError.invalidResponse("quota windows") }
         return quota
+    }
+
+    func consumeQuotaReset(for credential: CredentialSummary, option: QuotaResetOption, requestID: String) async throws -> String {
+        guard !credential.disabled, let index = credential.authIndex else {
+            throw ProxyError.invalidResponse("Account is disabled or missing auth index")
+        }
+        let target = try await connection()
+        let revision = target.remote ? target.revision : nil
+
+        switch option.kind {
+        case .claudeGrant(let grantID, let cachedOrgID, _, _):
+            let claudeHeaders = [
+                "Authorization": "Bearer $TOKEN$",
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "anthropic-beta": "oauth-2025-04-20",
+                "User-Agent": "claude-cli/2.1.321 (external, cli)",
+            ]
+            let orgID: String
+            if let cachedOrgID, !cachedOrgID.isEmpty {
+                orgID = cachedOrgID.lowercased()
+            } else {
+                let profile = try await providerPayload(
+                    index: index,
+                    url: "https://api.anthropic.com/api/oauth/profile",
+                    header: claudeHeaders,
+                    revision: revision
+                )
+                guard let uuid = ((profile["organization"] as? [String: Any])?["uuid"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines), !uuid.isEmpty else {
+                    throw ProxyError.invalidResponse("Missing Claude organization UUID")
+                }
+                orgID = uuid.lowercased()
+            }
+            let bodyData = try JSONSerialization.data(withJSONObject: [
+                "program": "cedar_ember",
+                "grant_id": grantID,
+                "request_id": requestID,
+            ])
+            guard let bodyString = String(data: bodyData, encoding: .utf8) else {
+                throw ProxyError.invalidResponse("Invalid reset payload")
+            }
+            let result = try await providerPost(
+                index: index,
+                url: "https://api.anthropic.com/api/organizations/\(orgID)/reset_rate_limits",
+                header: claudeHeaders,
+                data: bodyString,
+                revision: revision,
+                timeoutMs: 25_000
+            )
+            if result.statusCode == 429 { throw ProxyError.server(429, "Rate limited by Anthropic — try again shortly.") }
+            if result.statusCode == 401 || result.statusCode == 403 { throw ProxyError.server(result.statusCode, "Authentication rejected by Anthropic.") }
+            guard (200..<300).contains(result.statusCode) else {
+                throw ProxyError.server(result.statusCode, "Reset request failed (HTTP \(result.statusCode))")
+            }
+            let code = (result.json?["result"] as? String ?? "").lowercased()
+            switch code {
+            case "reset":
+                return "\(option.shortTitle) applied (\(option.detailText))."
+            case "already_used":
+                return "This reset grant was already redeemed."
+            case "not_limited":
+                throw ProxyError.invalidResponse("This reset grant requires the account to be at its limit.")
+            case "cooldown":
+                throw ProxyError.invalidResponse("Reset is currently in cooldown.")
+            case "ineligible":
+                throw ProxyError.invalidResponse("This account is not eligible for this reset grant.")
+            case "unavailable":
+                throw ProxyError.invalidResponse("This reset grant is no longer available.")
+            default:
+                throw ProxyError.invalidResponse("Unexpected reset response: \(code.isEmpty ? "empty" : code)")
+            }
+
+        case .codexCredit(let cachedCreditID):
+            var headers = [
+                "Authorization": "Bearer $TOKEN$",
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "User-Agent": "codex-tui",
+                "OpenAI-Beta": "codex-1",
+                "Originator": "Codex Desktop",
+            ]
+            if let accountID = credential.accountID, !accountID.isEmpty {
+                headers["ChatGPT-Account-Id"] = accountID
+            }
+            var creditID = cachedCreditID
+            if let latest = try? await providerPayload(
+                index: index,
+                url: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits",
+                header: headers,
+                revision: revision
+            ), let parsed = parseCodexResetOption(latest), case .codexCredit(let freshID) = parsed.kind, freshID != nil {
+                creditID = freshID
+            }
+            var bodyObject: [String: Any] = ["redeem_request_id": requestID]
+            if let creditID, !creditID.isEmpty {
+                bodyObject["credit_id"] = creditID
+            }
+            let bodyData = try JSONSerialization.data(withJSONObject: bodyObject)
+            guard let bodyString = String(data: bodyData, encoding: .utf8) else {
+                throw ProxyError.invalidResponse("Invalid reset payload")
+            }
+            let result = try await providerPost(
+                index: index,
+                url: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume",
+                header: headers,
+                data: bodyString,
+                revision: revision,
+                timeoutMs: 25_000
+            )
+            guard (200..<300).contains(result.statusCode) else {
+                throw ProxyError.server(result.statusCode, "Codex reset credit failed (HTTP \(result.statusCode))")
+            }
+            if let windowsReset = (result.json?["windows_reset"] ?? result.json?["windowsReset"]) as? Int {
+                return windowsReset == 1 ? "Reset 1 quota window." : "Reset \(windowsReset) quota windows."
+            }
+            return "Codex reset credit redeemed."
+        }
+    }
+
+    private func providerPost(index: String, url: String, header: [String: String], data: String,
+                              revision: Int?, timeoutMs: Int) async throws -> (statusCode: Int, json: [String: Any]?) {
+        let payload = try await management("/requests/api-call", revision: revision, method: "POST",
+            body: ["authIndex": index, "method": "POST", "url": url, "header": header, "data": data],
+            timeoutMs: timeoutMs)
+        let code = (payload["status_code"] ?? payload["statusCode"]) as? Int ?? 0
+        let raw = payload["body"] ?? payload["bodyText"]
+        let json: [String: Any]?
+        if let body = raw as? String { json = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any] }
+        else { json = raw as? [String: Any] }
+        return (code, json)
     }
 
     private func providerPayload(index: String, url: String, header: [String: String], revision: Int?) async throws -> [String: Any] {
@@ -486,6 +622,7 @@ enum AccountMutationKind: Equatable {
     case refresh
     case note
     case reauth
+    case resetCredit
 }
 
 enum ProxyTheme: String, CaseIterable, Identifiable {
@@ -847,6 +984,25 @@ final class ProxyStore: ObservableObject {
         }
         updateCredentialLocally(credential.id) { $0.updating(cooldownCount: 0) }
         reconcileCredentialsInBackground()
+    }
+
+    func consumeQuotaReset(_ credential: CredentialSummary, option: QuotaResetOption, requestID: String) async throws -> String {
+        guard mutatingAccounts[credential.id] == nil else {
+            throw ProxyError.invalidResponse("Another action is already in progress for this account.")
+        }
+        mutatingAccounts[credential.id] = .resetCredit
+        defer { mutatingAccounts.removeValue(forKey: credential.id) }
+        let message = try await withAuthenticatedClient { client in
+            let summary = try await client.consumeQuotaReset(for: credential, option: option, requestID: requestID)
+            // Clear any cached proxy cooldown immediately so the freshly reset account can serve traffic right away.
+            if credential.authIndex != nil {
+                try? await client.resetCooldown(credential)
+            }
+            return summary
+        }
+        updateCredentialLocally(credential.id) { $0.updating(cooldownCount: 0) }
+        reconcileCredentialsInBackground(refreshQuotaFor: credential.id)
+        return message
     }
 
     func startOAuth(_ credential: CredentialSummary) async throws -> OAuthLogin {
