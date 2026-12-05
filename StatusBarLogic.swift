@@ -620,9 +620,17 @@ func parseClaudeResetOptions(_ block: [String: Any]?, organizationID: String?, n
         guard let list = grouped[title], let chosen = list.first else { return nil }
         let totalLeft = list.reduce(0) { $0 + $1.resetsLeft }
         let earliestExpiry = list.compactMap(\.endsAt).min()
+        let compactLabel: String
+        switch chosen.shortTitle {
+        case "Reset Full": compactLabel = "\(totalLeft) full"
+        case "Reset Weekly": compactLabel = "\(totalLeft) weekly"
+        case "Reset Fable": compactLabel = "\(totalLeft) fable"
+        case "Reset 5h": compactLabel = "\(totalLeft) 5h"
+        default: compactLabel = totalLeft == 1 ? "1 reset" : "\(totalLeft) resets"
+        }
         return QuotaResetOption(
             id: "claude:\(chosen.id)",
-            buttonTitle: "\(chosen.shortTitle) (\(totalLeft))",
+            buttonTitle: compactLabel,
             shortTitle: chosen.shortTitle,
             detailText: chosen.detailText,
             remainingCount: totalLeft,
@@ -658,7 +666,7 @@ func parseCodexResetOption(_ payload: [String: Any]?, now: Date = Date()) -> Quo
     let earliest = availableItems.first
     return QuotaResetOption(
         id: "codex",
-        buttonTitle: "Reset Quota (\(count))",
+        buttonTitle: count == 1 ? "1 reset" : "\(count) resets",
         shortTitle: "Reset Quota",
         detailText: "Consumes 1 ChatGPT / Codex rate-limit reset credit",
         remainingCount: count,

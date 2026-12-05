@@ -206,8 +206,8 @@ struct StatusBarLogicTests {
             ],
         ], now: testNow)
         assert(claudeWithResets.resetOptions.count == 2)
-        assert(claudeWithResets.resetOptions[0].buttonTitle == "Reset Full (1)")
-        assert(claudeWithResets.resetOptions[1].buttonTitle == "Reset Fable (2)")
+        assert(claudeWithResets.resetOptions[0].buttonTitle == "1 full")
+        assert(claudeWithResets.resetOptions[1].buttonTitle == "2 fable")
         assert(claudeWithResets.resetCredits == 3)
         if case .claudeGrant(let gid, let org, _, _) = claudeWithResets.resetOptions[0].kind {
             assert(gid == "full-reset-2611" && org == "11111111-2222-3333-4444-555555555555")
@@ -226,7 +226,7 @@ struct StatusBarLogicTests {
             ],
         ], now: testNow)
         assert(codexWithResets.resetOptions.count == 1)
-        assert(codexWithResets.resetOptions[0].buttonTitle == "Reset Quota (2)")
+        assert(codexWithResets.resetOptions[0].buttonTitle == "2 resets")
         if case .codexCredit(let cid) = codexWithResets.resetOptions[0].kind {
             assert(cid == "cred_soonest")
         } else { assertionFailure("Expected codexCredit") }

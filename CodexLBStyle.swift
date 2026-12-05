@@ -1121,7 +1121,6 @@ private final class ResetCreditButton: NSButton {
 private final class ProxyCredentialCardView: NSView {
     static let height: CGFloat = VisualStyle.accountCardHeight
     static let extraRowHeight: CGFloat = 38
-    static let resetRowHeight: CGFloat = 26
     let cardHeight: CGFloat
     private let accountId: String
     private let contextMenuProvider: (String) -> Void
@@ -1163,9 +1162,7 @@ private final class ProxyCredentialCardView: NSView {
         }
         let thirdWindow = filteredWindows.count > 2 ? filteredWindows[2] : nil
         let resetOptions = credential.disabled ? [] : (accountQuota?.resetOptions ?? [])
-        self.cardHeight = Self.height
-            + (thirdWindow == nil ? 0 : Self.extraRowHeight)
-            + (resetOptions.isEmpty ? 0 : Self.resetRowHeight)
+        self.cardHeight = Self.height + (thirdWindow == nil ? 0 : Self.extraRowHeight)
         self.accountId = credential.id
         self.contextMenuProvider = contextMenuProvider
         super.init(frame: NSRect(x: 0, y: 0, width: VisualStyle.contentWidth, height: cardHeight))
@@ -1378,46 +1375,6 @@ private final class ProxyCredentialCardView: NSView {
             thirdRowView = stack
         }
 
-        var resetRowView: NSView? = nil
-        if !resetOptions.isEmpty {
-            let canReset = !offline && !controlsBusy && !isRefreshing && resetAction != nil
-            var rowViews: [NSView] = resetOptions.map { option in
-                let button = ResetCreditButton(
-                    option: option,
-                    accountId: credential.id,
-                    target: canReset ? actionTarget : nil,
-                    action: canReset ? resetAction : nil,
-                    enabled: canReset,
-                    busy: resetBusy
-                )
-                var tipParts = [option.detailText]
-                if case .claudeGrant(_, _, _, let rawLabel) = option.kind, !rawLabel.isEmpty {
-                    tipParts.append(rawLabel)
-                }
-                if let exp = option.expiresAt {
-                    let df = DateFormatter()
-                    df.dateFormat = "MMM d"
-                    tipParts.append("Expires \(df.string(from: exp))")
-                }
-                button.toolTip = tipParts.joined(separator: " · ")
-                return button
-            }
-            rowViews.append(NSView.spacer())
-            if let earliest = resetOptions.compactMap(\.expiresAt).min() {
-                let df = DateFormatter()
-                df.dateFormat = "MMM d"
-                let expLabel = makeLabel("Exp \(df.string(from: earliest))", size: 10, color: VisualStyle.textMuted)
-                rowViews.append(expLabel)
-            }
-            let row = NSStackView(views: rowViews)
-            row.orientation = .horizontal
-            row.alignment = .centerY
-            row.spacing = 6
-            row.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(row)
-            resetRowView = row
-        }
-
         let divider = NSView()
         divider.translatesAutoresizingMaskIntoConstraints = false
         divider.wantsLayer = true
@@ -1434,12 +1391,51 @@ private final class ProxyCredentialCardView: NSView {
             }
             return base
         }()
-        let footer = NSStackView(views: [
-            makeLabel(footerText.isEmpty ? "Auth file" : footerText, size: 11, color: VisualStyle.textMuted),
-            NSView.spacer(),
-            makeLabel(quotaStale ? "Stale quota" : providerLabel, size: 11, color: VisualStyle.textMuted),
-        ])
+
+        // Match codex-lb-statusbar: show compact reset credit buttons directly in the footer row
+        // (left side) when credits are available, keeping card height uniform and clean.
+        var footerViews: [NSView] = []
+        let footerLeadingOffset: CGFloat
+        if !resetOptions.isEmpty {
+            let canReset = !offline && !controlsBusy && !isRefreshing && resetAction != nil
+            for option in resetOptions {
+                let button = ResetCreditButton(
+                    option: option,
+                    accountId: credential.id,
+                    target: canReset ? actionTarget : nil,
+                    action: canReset ? resetAction : nil,
+                    enabled: canReset,
+                    busy: resetBusy
+                )
+                var tipParts = [option.shortTitle, option.detailText]
+                if case .claudeGrant(_, _, _, let rawLabel) = option.kind, !rawLabel.isEmpty {
+                    tipParts.append(rawLabel)
+                }
+                if let exp = option.expiresAt {
+                    let df = DateFormatter()
+                    df.dateFormat = "MMM d"
+                    tipParts.append("Expires \(df.string(from: exp))")
+                }
+                if let requestInfo { tipParts.append(requestInfo) }
+                button.toolTip = tipParts.joined(separator: " · ")
+                footerViews.append(button)
+            }
+            footerLeadingOffset = -5
+        } else {
+            footerViews.append(makeLabel(footerText.isEmpty ? "Auth file" : footerText, size: 11, color: VisualStyle.textMuted))
+            footerLeadingOffset = 0
+        }
+        footerViews.append(NSView.spacer())
+        let rightFooterLabel = makeLabel(quotaStale ? "Stale quota" : providerLabel, size: 11, color: VisualStyle.textMuted)
+        if !resetOptions.isEmpty, let requestInfo {
+            rightFooterLabel.toolTip = requestInfo
+        }
+        footerViews.append(rightFooterLabel)
+
+        let footer = NSStackView(views: footerViews)
         footer.orientation = .horizontal
+        footer.alignment = .centerY
+        footer.spacing = 4
         footer.translatesAutoresizingMaskIntoConstraints = false
         addSubview(footer)
         let pad = VisualStyle.cardPadding
@@ -1456,24 +1452,16 @@ private final class ProxyCredentialCardView: NSView {
             divider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad),
             divider.heightAnchor.constraint(equalToConstant: 1),
             divider.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -8),
-            footer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad),
+            footer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad + footerLeadingOffset),
             footer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad),
-            footer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
-            footer.heightAnchor.constraint(equalToConstant: 16),
+            footer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            footer.heightAnchor.constraint(equalToConstant: 18),
         ]
         if let thirdRowView {
             cardConstraints.append(contentsOf: [
                 thirdRowView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad),
                 thirdRowView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad),
                 thirdRowView.topAnchor.constraint(equalTo: quota.bottomAnchor, constant: 8),
-            ])
-        }
-        if let resetRowView {
-            cardConstraints.append(contentsOf: [
-                resetRowView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad - 4),
-                resetRowView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad),
-                resetRowView.bottomAnchor.constraint(equalTo: divider.topAnchor, constant: -6),
-                resetRowView.heightAnchor.constraint(equalToConstant: 20),
             ])
         }
         NSLayoutConstraint.activate(cardConstraints)
@@ -2604,7 +2592,7 @@ private final class ProxyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         if !resetOptions.isEmpty {
             menu.addItem(.separator())
             for option in resetOptions {
-                menu.addItem(action("\(option.buttonTitle)…", "arrow.counterclockwise",
+                menu.addItem(action("\(option.shortTitle) (\(option.remainingCount))…", "arrow.counterclockwise",
                                     #selector(triggerQuotaResetFromMenu(_:)),
                                     payload: (account, option), enabled: canWrite))
             }
