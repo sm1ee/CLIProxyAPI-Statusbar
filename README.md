@@ -1,31 +1,65 @@
-# CLI Proxy API Status Bar
+<h1 align="center">CLI Proxy API Status Bar</h1>
 
-macOS 메뉴바에서 EasyCLIProxyAPI의 계정과 사용량을 확인합니다. [Codex LB Status Bar](https://github.com/sm1ee/codex-lb-statusbar)의 AppKit 패널, 배지, 차트, 메뉴 구조를 재사용합니다.
+<p align="center">
+  A native macOS menu bar app for EasyCLIProxyAPI: multi-provider account quota, subscription tiers, pace, usage charts, and quick account controls without opening the dashboard.
+</p>
 
-## 설치
+<p align="center">
+  <a href="https://github.com/sm1ee/CLIProxyAPI-Statusbar/releases/latest"><img src="https://img.shields.io/github/v/release/sm1ee/CLIProxyAPI-Statusbar?label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B-blue" alt="macOS 13+">
+</p>
 
-macOS 13 이상에서 사용할 수 있습니다. [GitHub Releases](https://github.com/sm1ee/CLIProxyAPI-Statusbar/releases/latest)에서 DMG를 내려받아 앱을 응용 프로그램 폴더로 옮기세요. DMG는 Apple Silicon과 Intel Mac을 지원합니다.
+<p align="center">
+  <img src="assets/statusbar.png" width="420" alt="CLI Proxy API Status Bar menu showing provider-grouped status bar meters, Claude, Codex, and Copilot accounts with subscription tiers, routing priority and status controls, and a 7-day usage chart">
+</p>
 
-앱은 임시 서명되어 있으며 Apple 공증은 받지 않았습니다. 앱을 실행한 뒤 메뉴바의 CLI Proxy API 항목을 열고 **Settings...**에서 EasyCLIProxyAPI 웹 대시보드 주소와 비밀번호를 입력하세요. 기본 주소는 `http://127.0.0.1:9317`입니다. 다른 기기에서 EasyCLIProxyAPI를 실행 중이면 해당 대시보드 주소를 입력하세요.
+Built on the native AppKit panel, badge, chart, and menu architecture of [Codex LB Status Bar](https://github.com/sm1ee/codex-lb-statusbar).
 
-## 기능
+## Install
 
-- **사용량** — 24시간, 7일, 30일의 요청 수, 토큰, 오류율, 추정 비용과 막대·선·영역 차트. 요금 정보가 등록된 요청만 추정 비용에 포함됩니다.
-- **계정** — Claude, Codex, Copilot 및 플러그인에서 제공하는 한도, 리셋 시각, 소진 페이스. 카드의 우클릭 메뉴에서 상세 정보, 복사, 일시정지·재개, 메모, 라우팅 우선순위, 지원 제공자 재인증을 엽니다.
-- **메뉴바** — 평균 또는 계정별 한도 막대, 토큰 차트, 정렬, 확인이 필요한 계정 필터. 테마·밝기·로그인 시 실행·단축키(⌥⌘P)를 설정할 수 있습니다.
-- **새로고침** — 계정과 사용량은 30초, 제공자 한도는 5분마다 갱신됩니다. 수동 새로고침은 둘 다 갱신합니다. 연결이 끊기면 마지막 계정 정보와 갱신 시각을 표시합니다.
-- **알림과 버전** — 지원 한도 및 계정 상태 알림, EasyCLIProxyAPI 서버 버전 확인. 알림은 macOS 권한을 부여한 경우에 표시됩니다.
+Download `CLIProxyAPIStatusBar-<version>.dmg` from the [latest release](https://github.com/sm1ee/CLIProxyAPI-Statusbar/releases/latest) and drag `CLIProxyAPIStatusBar.app` to `Applications`.
 
-## 빌드
+On first launch:
 
-macOS 13 이상과 Xcode 명령줄 도구가 필요합니다.
+1. The app is ad-hoc signed, not notarized, so macOS may block it. Open **System Settings → Privacy & Security** and choose **Open Anyway**.
+2. Open **Settings...** (`⌘,`) from the menu bar item, set your EasyCLIProxyAPI dashboard URL (default `http://127.0.0.1:9317`), and sign in with your dashboard password.
+3. Allow notifications if you want quota and account alerts.
+
+Requires macOS 13 or later and a running EasyCLIProxyAPI server. After installing, the app self-updates from GitHub Releases.
+
+## Features
+
+**Menu bar**
+- **Provider-grouped per-account meters** (`Per account` / `Per account + name`) — groups active accounts by provider with one official vector logo per group and a subtle divider between providers, showing split 5h/Weekly bars, the tightest remaining percentage beside each bar, and truncated account names above.
+- **Combined meters & sparkline** — switch between `Combined`, `Combined + percent`, `Per account`, and `Per account + name`, with an optional token-usage sparkline.
+- **Color modes** — `Full Color` (default: green `>=70%`, amber `30–69%`, red `<30%`), `Warnings Only`, `Usage Only`, or `Monochrome`.
+- **Quick actions** — right-click (or Control-click) any account bar in the menu bar to open its actions menu; press `⌥⌘P` to open the main menu from anywhere.
+
+**Accounts**
+- **Multi-provider support** — official vector icons and subscription tier detection for **Claude** (`Max 20x`, `Max 5x`, `Max`, `Pro`, `Team`, `Free`), **Codex / OpenAI** (`Plus`, `Pro`, `Team`), **GitHub Copilot**, **Gemini**, **Antigravity**, **Grok (xAI)**, **Qwen**, **Kimi**, and quota plugins.
+- **Quota & pace** — 5h and Weekly remaining percentages, reset countdowns, even-pace markers, and reserve / depletion estimates.
+- **One-click controls** — click the priority pill to cycle routing priority (`Normal`, `Priority +1`, `Priority -1`); click the status pill to pause, resume, clear cooldowns, or re-authenticate.
+- **Right-click menu** — view full account details, open the dashboard, copy account or auth index, pause/resume, refresh OAuth token, reset cooldown, edit note, set custom numeric routing priority, or sign in again via OAuth.
+- **Header filters** — live in-menu refresh, automatic multi-provider filter chip (`All` / `Claude` / `Codex` / …), sort order cycling, and a needs-attention filter.
+
+**Usage & alerts**
+- **Usage summary** — estimated cost (for priced requests), total tokens, request count, error rate, and a bar, line, or area chart over the last 24 hours, 7 days, or 30 days.
+- **Refresh & resilience** — accounts and usage refresh every 30 seconds; provider quotas refresh every 5 minutes (manual refresh updates both). When offline, the last snapshot stays visible and dimmed.
+- **Notifications & updates** — alerts for low average quota (`<30%` / `<10%`), accounts needing attention, expiring reset credits, and EasyCLIProxyAPI server updates. Self-updates from GitHub Releases with a download progress window and **Check for Updates...** in the menu.
+
+## Security & privacy
+
+- Connects only to your configured EasyCLIProxyAPI dashboard (`/api/auth/*`, `/api/rpc/*`) and GitHub (`api.github.com` for app update checks and release downloads).
+- Updates are installed only when the DMG's SHA-256 matches GitHub's published release digest, the bundle identifier and version match, and `codesign --verify --deep --strict` passes.
+- Dashboard passwords are stored per server URL in the macOS Keychain (`Settings → Forget Saved Login` removes them).
+- Preferences are stored locally in `UserDefaults`. If connecting to a remote server, use a trusted LAN or HTTPS.
+
+## Build
+
+Requires macOS 13+ and the Xcode command line tools.
 
 ```bash
-./build.sh
-xcrun swiftc StatusBarLogic.swift StatusBarLogicTests.swift -o build/logic-tests
-./build/logic-tests
+./build.sh                        # build/CLIProxyAPIStatusBar.app
+./build-dmg.sh                    # dist/CLIProxyAPIStatusBar-<version>.dmg
+xcrun swiftc -parse-as-library StatusBarLogic.swift StatusBarLogicTests.swift -framework Foundation -o build/logic-tests && ./build/logic-tests
 ```
-
-빌드 결과는 `build/CLIProxyAPIStatusBar.app`입니다. `./build-dmg.sh`로 두 아키텍처를 포함한 DMG와 SHA-256 체크섬을 `dist/`에 만들 수 있습니다.
-
-앱은 대시보드의 `/api/auth/*`, `/api/rpc/*` 엔드포인트를 사용합니다. 비밀번호는 대시보드 인증에만 보내며 macOS 키체인에 저장합니다. 서버가 원격이라면 연결 전에 신뢰할 수 있는 LAN 또는 HTTPS 경로를 사용하세요.

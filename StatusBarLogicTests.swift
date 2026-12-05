@@ -56,6 +56,80 @@ struct StatusBarLogicTests {
         ])
         assert(plugin.windows.first?.remaining == 60)
         assert(compactNumber(10_500) == "10.5K")
+
+        let cooling = CredentialSummary(json: [
+            "name": "claude-a.json",
+            "provider": "claude",
+            "email": "alice.smith@example.com",
+            "status": "active",
+            "cooldowns": [["scope": "credential", "remaining_seconds": 30]]
+        ], position: 0)
+        assert(cooling.cooldownCount == 1 && cooling.inCooldown)
+        assert(isCountedForQuota(cooling))
+        assert(!isCountedForQuota(disabled))
+
+        assert(formatQuotaPercent(52.4) == "52%")
+        assert(formatQuotaPercent(-5) == "0%")
+        assert(formatQuotaPercent(120) == "100%")
+        assert(accountEmailPrefix("bob.jones100@example.com") == "bob.jones100")
+        assert(accountEmailPrefix("claude-a.json") == "claude-a")
+        assert(accountMeterLabel("carol.li", maxWidth: 42, width: { CGFloat($0.count) * 5 }) == "carol.li")
+        assert(accountMeterLabel("bob.jones100", maxWidth: 42, width: { CGFloat($0.count) * 5 }) == "bob.jo..")
+        assert(accountMeterLabel("alice.smith", maxWidth: 40, width: { CGFloat($0.count) * 5 }) == "alice..")
+
+        assert(nextRoutingPriority(after: nil) == 1)
+        assert(nextRoutingPriority(after: 0) == 1)
+        assert(nextRoutingPriority(after: 1) == -1)
+        assert(nextRoutingPriority(after: 5) == -1)
+        assert(nextRoutingPriority(after: -1) == 0)
+        assert(routingPriorityPresentation(nil) == RoutingPriorityPresentation(label: "Normal", tone: .neutral, symbolName: nil))
+        assert(routingPriorityPresentation(1).tone == .burnFirst)
+        assert(routingPriorityPresentation(-2) == RoutingPriorityPresentation(label: "Priority -2", tone: .preserve, symbolName: "shield"))
+
+        let paused = cooling.updating(disabled: true, priority: 1, cooldownCount: 0)
+        assert(paused.disabled && paused.state == .unavailable && paused.priority == 1 && !paused.inCooldown)
+        let resumed = paused.updating(disabled: false)
+        assert(!resumed.disabled && resumed.state == .available)
+
+        assert(ProviderKind(rawProvider: "anthropic") == .claude)
+        assert(ProviderKind(rawProvider: "openai") == .codex)
+        assert(ProviderKind(rawProvider: "copilot") == .copilot)
+        assert(ProviderKind(rawProvider: "gemini-cli") == .gemini)
+        assert(parseClaudeProfilePlan([
+            "account": ["has_claude_max": true],
+            "organization": ["rate_limit_tier": "default_claude_max_20x"]
+        ]) == "Max 20x")
+        assert(parseClaudeProfilePlan([
+            "account": ["has_claude_max": true],
+            "organization": ["rate_limit_tier": "default_claude_max_5x"]
+        ]) == "Max 5x")
+        assert(parseClaudeProfilePlan(["account": ["has_claude_pro": true]]) == "Pro")
+        assert(parseClaudeProfilePlan([
+            "account": ["has_claude_max": false, "has_claude_pro": false],
+            "organization": ["organization_type": "claude_team", "subscription_status": "active"]
+        ]) == "Team")
+        assert(parseClaudeProfilePlan(["account": ["has_claude_max": false, "has_claude_pro": false]]) == "Free")
+        let codexCred = CredentialSummary(json: [
+            "name": "codex.json", "provider": "codex", "email": "bob@example.com", "chatgpt_plan_type": "plus"
+        ], position: 0)
+        assert(codexCred.plan == "Plus")
+
+        let groups = groupAccountsByProvider([cooling, codexCred, disabled])
+        assert(groups.count == 2)
+        assert(groups[0].provider == .claude && groups[0].accounts.count == 2)
+        assert(groups[1].provider == .codex && groups[1].accounts.count == 1)
+
+        assert(isNewerVersion("v0.2.0", than: "0.1.0"))
+        assert(!isNewerVersion("v0.2.0", than: "0.2.0"))
+        assert(isNewerVersion("0.2.0", than: "0.2.0-beta.1"))
+        assert(isAppUpdateAsset("CLIProxyAPIStatusBar-0.2.0.dmg"))
+        assert(!isAppUpdateAsset("SHA256SUMS"))
+        let validHash = String(repeating: "a", count: 64)
+        assert(sha256FromDigest("sha256:\(validHash)") == validHash)
+        assert(sha256FromDigest("sha256:short") == nil)
+        assert(canSelfUpdate(bundlePath: "/Applications/CLIProxyAPIStatusBar.app"))
+        assert(!canSelfUpdate(bundlePath: "/Volumes/CLI Proxy API Status/CLIProxyAPIStatusBar.app"))
+
         print("StatusBarLogicTests passed")
     }
 }

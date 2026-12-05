@@ -103,29 +103,97 @@ private enum PasswordStore {
 final class ProxyClient: @unchecked Sendable {
     private let session: URLSession
     private let baseURL: URL
+    private let lock = NSLock()
+    private var authenticated = false
+    private var cachedVersion: String?
+    private var cachedConnection: (revision: Int, remote: Bool)?
 
     init(baseURL: String, configuration: URLSessionConfiguration = .default) throws {
         guard let url = URL(string: baseURL), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               url.host != nil, url.user == nil, url.password == nil else { throw ProxyError.invalidURL }
         self.baseURL = url
         configuration.timeoutIntervalForRequest = 24
+        configuration.httpCookieStorage = HTTPCookieStorage.shared
+        configuration.httpCookieAcceptPolicy = .always
+        configuration.httpShouldSetCookies = true
         self.session = URLSession(configuration: configuration)
     }
 
+    func invalidate() {
+        session.finishTasksAndInvalidate()
+    }
+
+    func resetAuthCache() {
+        lock.withLock {
+            authenticated = false
+            cachedConnection = nil
+        }
+    }
+
+    var isAuthenticated: Bool {
+        lock.withLock { authenticated }
+    }
+
     func authenticate(forceLogin: Bool = false, password: () async -> String?) async throws -> String? {
+        if !forceLogin {
+            let cached: (Bool, String?) = lock.withLock { (authenticated, cachedVersion) }
+            if cached.0 { return cached.1 }
+        }
         let status = try await send(path: "/api/auth/status", method: "GET")
         guard let auth = status as? [String: Any] else { throw ProxyError.invalidResponse("인증 상태") }
-        if auth["authRequired"] as? Bool == false || (!forceLogin && auth["authenticated"] as? Bool == true) { return auth["version"] as? String }
+        let version = auth["version"] as? String
+        if auth["authRequired"] as? Bool == false || (!forceLogin && auth["authenticated"] as? Bool == true) {
+            lock.withLock {
+                authenticated = true
+                cachedVersion = version
+            }
+            return version
+        }
         guard let password = await password(), !password.isEmpty else { throw ProxyError.loginRequired }
         let response = try await send(path: "/api/auth/login", method: "POST", body: ["password": password, "remember": true])
         guard (response as? [String: Any])?["ok"] as? Bool == true else { throw ProxyError.loginRequired }
-        return auth["version"] as? String
+        lock.withLock {
+            authenticated = true
+            cachedVersion = version
+        }
+        return version
     }
 
-    private func connection() async throws -> (revision: Int, remote: Bool) {
+    private func connection(forceRefresh: Bool = false) async throws -> (revision: Int, remote: Bool) {
+        if !forceRefresh, let cached = lock.withLock({ cachedConnection }) {
+            return cached
+        }
         let state = try await object("get_cpa_connection")
         guard let revision = state["revision"] as? Int else { throw ProxyError.invalidResponse("CPA connection") }
-        return (revision, state["remoteActive"] as? Bool == true)
+        let value = (revision, state["remoteActive"] as? Bool == true)
+        lock.withLock { cachedConnection = value }
+        return value
+    }
+
+    private static func parseCredentials(from response: [String: Any]) throws -> [CredentialSummary] {
+        guard let files = response["files"] as? [[String: Any]] else {
+            throw ProxyError.invalidResponse("인증 파일")
+        }
+        return files.filter { file in
+            let name = (file["name"] as? String ?? "").lowercased()
+            let source = (file["source"] as? String ?? "").lowercased()
+            let kinds = ["account_type", "auth_kind", "authKind"].compactMap { file[$0] as? String }
+            return name.hasSuffix(".json") && (source.isEmpty || source == "file")
+                && file["runtime_only"] as? Bool != true && file["runtimeOnly"] as? Bool != true
+                && !kinds.contains { $0.lowercased().replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "") == "apikey" }
+        }.enumerated().map { CredentialSummary(json: $0.element, position: $0.offset) }
+    }
+
+    func fetchCredentials() async throws -> [CredentialSummary] {
+        let target = try await connection()
+        let managementRevision = target.remote ? target.revision : nil
+        let credentialResponse = try await management("/credentials", revision: managementRevision)
+        return try Self.parseCredentials(from: credentialResponse)
+    }
+
+    func quota(for credential: CredentialSummary) async throws -> AccountQuota? {
+        let target = try await connection()
+        return try await quota(for: credential, revision: target.remote ? target.revision : nil)
     }
 
     private func object(_ name: String, args: [String: Any] = [:]) async throws -> [String: Any] {
@@ -136,16 +204,20 @@ final class ProxyClient: @unchecked Sendable {
     }
 
     private func management(_ path: String, revision: Int?, method: String = "GET",
-                            body: [String: Any]? = nil) async throws -> [String: Any] {
+                            body: [String: Any]? = nil, timeoutMs: Int? = nil) async throws -> [String: Any] {
         var request: [String: Any] = ["method": method, "path": path]
         request["targetRevision"] = revision
         request["body"] = body
-        if path == "/requests/api-call" { request["timeoutMs"] = 10_000 }
+        if let timeoutMs {
+            request["timeoutMs"] = timeoutMs
+        } else if path == "/requests/api-call" {
+            request["timeoutMs"] = 10_000
+        }
         return try await object("management_request", args: ["request": request])
     }
 
     func snapshot(period: UsagePeriod, serverVersion: String?) async throws -> ProxySnapshot {
-        let target = try await connection()
+        let target = try await connection(forceRefresh: true)
         let managementRevision = target.remote ? target.revision : nil
         let end = Date()
         let args: [String: Any] = ["targetRevision": target.revision, "query": period.query(ending: end)]
@@ -155,17 +227,7 @@ final class ProxyClient: @unchecked Sendable {
         async let modelsResult = try? rpc("get_core_models", args: managementRevision.map { ["targetRevision": $0] } ?? [:])
         async let coreResult = try? object("get_core_status")
         let credentialResponse = try await credentialResult
-        guard let files = credentialResponse["files"] as? [[String: Any]] else {
-            throw ProxyError.invalidResponse("인증 파일")
-        }
-        let credentials = files.filter { file in
-            let name = (file["name"] as? String ?? "").lowercased()
-            let source = (file["source"] as? String ?? "").lowercased()
-            let kinds = ["account_type", "auth_kind", "authKind"].compactMap { file[$0] as? String }
-            return name.hasSuffix(".json") && (source.isEmpty || source == "file")
-                && file["runtime_only"] as? Bool != true && file["runtimeOnly"] as? Bool != true
-                && !kinds.contains { $0.lowercased().replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "") == "apikey" }
-        }.enumerated().map { CredentialSummary(json: $0.element, position: $0.offset) }
+        let credentials = try Self.parseCredentials(from: credentialResponse)
 
         let categories = await upstreamResult?["upstreams"] as? [[String: Any]]
         var accountUsage: [String: AccountUsage] = [:]
@@ -202,9 +264,10 @@ final class ProxyClient: @unchecked Sendable {
             let quota = AccountQuota(provider: "plugin", json: json)
             return quota.windows.isEmpty ? nil : quota
         }
+        let providerLower = credential.provider.lowercased()
         let url: String
         var header = ["Authorization": "Bearer $TOKEN$", "Accept": "application/json"]
-        switch credential.provider.lowercased() {
+        switch providerLower {
         case "claude", "anthropic":
             url = "https://api.anthropic.com/api/oauth/usage"
             header["anthropic-beta"] = "oauth-2025-04-20"
@@ -217,15 +280,23 @@ final class ProxyClient: @unchecked Sendable {
             header["User-Agent"] = "copilot/1.0.114"
         default: return nil
         }
-        let json = try await providerPayload(index: index, url: url, header: header, revision: revision)
-        var quotaJSON = json
-        if ["codex", "openai"].contains(credential.provider.lowercased()),
-           let credits = try? await providerPayload(index: index,
-               url: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits", header: header, revision: revision),
+        let requestHeaders = header
+        async let usageTask = providerPayload(index: index, url: url, header: requestHeaders, revision: revision)
+        async let claudeProfileTask: [String: Any]? = ["claude", "anthropic"].contains(providerLower)
+            ? (try? await providerPayload(index: index, url: "https://api.anthropic.com/api/oauth/profile", header: requestHeaders, revision: revision))
+            : nil
+        async let codexCreditsTask: [String: Any]? = ["codex", "openai"].contains(providerLower)
+            ? (try? await providerPayload(index: index, url: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits", header: requestHeaders, revision: revision))
+            : nil
+        var quotaJSON = try await usageTask
+        if let profile = await claudeProfileTask {
+            quotaJSON["claude_profile"] = profile
+        }
+        if let credits = await codexCreditsTask,
            credits["available_count"] != nil || credits["availableCount"] != nil {
             quotaJSON["rate_limit_reset_credits"] = credits
         }
-        let quota = AccountQuota(provider: credential.provider.lowercased(), json: quotaJSON)
+        let quota = AccountQuota(provider: providerLower, json: quotaJSON)
         guard !quota.windows.isEmpty else { throw ProxyError.invalidResponse("quota windows") }
         return quota
     }
@@ -269,8 +340,35 @@ final class ProxyClient: @unchecked Sendable {
         let target = try await connection()
         var body = fields
         body["name"] = credential.name
-        body["auth_index"] = credential.authIndex
+        if path == "/credentials/status", let authIndex = credential.authIndex {
+            body["auth_index"] = authIndex
+        }
         _ = try await management(path, revision: target.remote ? target.revision : nil, method: "PATCH", body: body)
+    }
+
+    func refreshCredential(_ credential: CredentialSummary) async throws {
+        let target = try await connection()
+        var body: [String: Any] = ["name": credential.name]
+        if let authIndex = credential.authIndex {
+            body["auth_index"] = authIndex
+        }
+        let result = try await management("/credentials/refresh", revision: target.remote ? target.revision : nil,
+                                          method: "POST", body: body, timeoutMs: 60_000)
+        guard result["ok"] as? Bool == true else {
+            throw ProxyError.invalidResponse("Credential refresh failed")
+        }
+    }
+
+    func resetCooldown(_ credential: CredentialSummary) async throws {
+        guard let authIndex = credential.authIndex else {
+            throw ProxyError.invalidResponse("Missing auth index")
+        }
+        let target = try await connection()
+        let result = try await management("/routing/cooldown/reset", revision: target.remote ? target.revision : nil,
+                                          method: "POST", body: ["auth_index": authIndex])
+        guard result["status"] as? String == "ok" else {
+            throw ProxyError.invalidResponse("Cooldown reset failed")
+        }
     }
 
     func startOAuth(provider: String) async throws -> OAuthLogin {
@@ -345,7 +443,10 @@ final class ProxyClient: @unchecked Sendable {
         let parsed = try? JSONSerialization.jsonObject(with: data)
         guard (200..<300).contains(http.statusCode) else {
             let detail = (parsed as? [String: Any])?["error"] as? String ?? String(data: data.prefix(300), encoding: .utf8) ?? "Unknown error"
-            if http.statusCode == 401 { throw ProxyError.loginRequired }
+            if http.statusCode == 401 {
+                resetAuthCache()
+                throw ProxyError.loginRequired
+            }
             throw ProxyError.server(http.statusCode, detail)
         }
         return parsed ?? NSNull()
@@ -361,6 +462,30 @@ enum AccountSort: String, CaseIterable, Identifiable {
     case lowest = "Usage (worst first)", highest = "Usage (best first)", reset = "Soonest reset"
     case name = "Name", server = "Server order"
     var id: Self { self }
+
+    var shortTitle: String {
+        switch self {
+        case .lowest: return "Worst"
+        case .highest: return "Best"
+        case .reset: return "Reset"
+        case .name: return "Name"
+        case .server: return "Server"
+        }
+    }
+
+    var next: AccountSort {
+        let all = Self.allCases
+        return all[(all.firstIndex(of: self)! + 1) % all.count]
+    }
+}
+
+enum AccountMutationKind: Equatable {
+    case status
+    case priority
+    case cooldown
+    case refresh
+    case note
+    case reauth
 }
 
 enum ProxyTheme: String, CaseIterable, Identifiable {
@@ -385,7 +510,7 @@ struct ProxyPreferences: Codable, Equatable {
     var sortRaw = AccountSort.lowest.rawValue
     var periodRaw = UsagePeriod.week.rawValue
     var meterRaw = MeterStyle.combined.rawValue
-    var colorsRaw = MeterColors.warnings.rawValue
+    var colorsRaw = MeterColors.full.rawValue
     var showUsage = true
     var showMeter = true
     var showSparkline = false
@@ -401,7 +526,7 @@ struct ProxyPreferences: Codable, Equatable {
     var sort: AccountSort { AccountSort(rawValue: sortRaw) ?? .lowest }
     var period: UsagePeriod { UsagePeriod(rawValue: periodRaw) ?? .week }
     var meter: MeterStyle { MeterStyle(rawValue: meterRaw) ?? .combined }
-    var colors: MeterColors { MeterColors(rawValue: colorsRaw) ?? .warnings }
+    var colors: MeterColors { MeterColors(rawValue: colorsRaw) ?? .full }
 }
 
 @MainActor
@@ -409,6 +534,7 @@ final class ProxyStore: ObservableObject {
     @Published private(set) var snapshot: ProxySnapshot?
     @Published private(set) var quotas: [String: AccountQuota] = [:]
     @Published private(set) var quotaErrors: Set<String> = []
+    @Published private(set) var mutatingAccounts: [String: AccountMutationKind] = [:]
     @Published private(set) var error: String?
     @Published private(set) var refreshing = false
     @Published private(set) var settingsStatus: String?
@@ -425,6 +551,7 @@ final class ProxyStore: ObservableObject {
         }
     }
     private(set) var activeURL: String
+    private var cachedClient: (url: String, client: ProxyClient)?
     private var sessionPassword: String?
     private var lastQuotaRefresh: Date?
     private var quotaRefreshTask: Task<Void, Never>?
@@ -440,6 +567,72 @@ final class ProxyStore: ObservableObject {
         let stored = UserDefaults.standard.data(forKey: "cliProxyStatusbar.preferences")
         preferences = stored.flatMap { try? JSONDecoder().decode(ProxyPreferences.self, from: $0) } ?? ProxyPreferences()
         checkSavedPassword(url)
+    }
+
+    private func sharedClient() throws -> ProxyClient {
+        if let cachedClient, cachedClient.url == activeURL {
+            return cachedClient.client
+        }
+        cachedClient?.client.invalidate()
+        let created = try ProxyClient(baseURL: activeURL)
+        cachedClient = (activeURL, created)
+        return created
+    }
+
+    private func withAuthenticatedClient<T>(_ work: (ProxyClient) async throws -> T) async throws -> T {
+        let client = try sharedClient()
+        if !client.isAuthenticated {
+            _ = try await client.authenticate { await self.storedPassword() }
+        }
+        do {
+            return try await work(client)
+        } catch ProxyError.loginRequired {
+            client.resetAuthCache()
+            _ = try await client.authenticate(forceLogin: true) { await self.storedPassword() }
+            return try await work(client)
+        }
+    }
+
+    private func replaceCredentials(_ credentials: [CredentialSummary]) {
+        guard let current = snapshot else { return }
+        snapshot = ProxySnapshot(
+            fetchedAt: Date(),
+            usage: current.usage,
+            credentials: credentials,
+            modelCount: current.modelCount,
+            period: current.period,
+            usageError: current.usageError,
+            accountUsage: current.accountUsage,
+            serverVersion: current.serverVersion,
+            coreStatus: current.coreStatus
+        )
+        let activeIDs = Set(credentials.filter { !$0.disabled }.map(\.id))
+        quotas = quotas.filter { activeIDs.contains($0.key) }
+        quotaErrors.formIntersection(activeIDs)
+    }
+
+    private func updateCredentialLocally(_ id: String, transform: (CredentialSummary) -> CredentialSummary) {
+        guard let current = snapshot else { return }
+        let updated = current.credentials.map { $0.id == id ? transform($0) : $0 }
+        replaceCredentials(updated)
+    }
+
+    private func reconcileCredentialsInBackground(refreshQuotaFor credentialID: String? = nil) {
+        let ticket = generation
+        Task { [weak self] in
+            guard let self else { return }
+            guard let credentials = try? await self.withAuthenticatedClient({ try await $0.fetchCredentials() }),
+                  self.generation == ticket else { return }
+            self.replaceCredentials(credentials)
+            if let credentialID,
+               let account = credentials.first(where: { $0.id == credentialID && !$0.disabled }) {
+                if let quota = try? await self.withAuthenticatedClient({ try await $0.quota(for: account) }),
+                   self.generation == ticket {
+                    self.quotas[credentialID] = quota
+                    self.quotaErrors.remove(credentialID)
+                }
+            }
+        }
     }
 
     private func checkSavedPassword(_ url: String) {
@@ -487,10 +680,17 @@ final class ProxyStore: ObservableObject {
             }
         }
         do {
-            let client = try ProxyClient(baseURL: activeURL)
+            let client = try sharedClient()
             let version = try await client.authenticate { await self.storedPassword() }
             let period = preferences.period
-            let result = try await client.snapshot(period: period, serverVersion: version)
+            let result: ProxySnapshot
+            do {
+                result = try await client.snapshot(period: period, serverVersion: version)
+            } catch ProxyError.loginRequired {
+                client.resetAuthCache()
+                let retriedVersion = try await client.authenticate(forceLogin: true) { await self.storedPassword() }
+                result = try await client.snapshot(period: period, serverVersion: retriedVersion)
+            }
             guard ticket == generation else { return }
             if preferences.period != period {
                 refreshPending = true
@@ -558,6 +758,8 @@ final class ProxyStore: ObservableObject {
                 sessionPassword = nil
             }
             if normalized != activeURL {
+                cachedClient?.client.invalidate()
+                cachedClient = nil
                 activeURL = normalized
                 snapshot = nil
                 quotas = [:]
@@ -570,6 +772,7 @@ final class ProxyStore: ObservableObject {
                 savedPasswordExists = false
                 checkSavedPassword(normalized)
             }
+            cachedClient = (normalized, client)
             generation += 1
             quotaRefreshTask?.cancel()
             quotaRefreshTask = nil
@@ -591,30 +794,73 @@ final class ProxyStore: ObservableObject {
             let storage = HTTPCookieStorage.shared
             storage.cookies(for: dashboardLink)?.filter { $0.name == "ecpa_session" }.forEach(storage.deleteCookie)
         }
+        cachedClient?.client.resetAuthCache()
         sessionPassword = nil
         autoLoginAttempted = true
         savedPasswordExists = false
         settingsStatus = "Saved login removed."
     }
 
-    func modifyCredential(_ credential: CredentialSummary, path: String, fields: [String: Any]) async throws {
-        let client = try ProxyClient(baseURL: activeURL)
-        _ = try await client.authenticate { await self.storedPassword() }
-        try await client.modifyCredential(credential, path: path, fields: fields)
-        await refresh(includeQuotas: true)
+    func setMutating(_ kind: AccountMutationKind?, for accountID: String) {
+        if let kind {
+            mutatingAccounts[accountID] = kind
+        } else {
+            mutatingAccounts.removeValue(forKey: accountID)
+        }
+    }
+
+    func modifyCredential(_ credential: CredentialSummary, kind: AccountMutationKind = .status,
+                          path: String, fields: [String: Any]) async throws {
+        guard mutatingAccounts[credential.id] == nil else { return }
+        mutatingAccounts[credential.id] = kind
+        defer { mutatingAccounts.removeValue(forKey: credential.id) }
+        try await withAuthenticatedClient { client in
+            try await client.modifyCredential(credential, path: path, fields: fields)
+        }
+        updateCredentialLocally(credential.id) { current in
+            current.updating(
+                disabled: fields["disabled"] as? Bool,
+                priority: fields.keys.contains("priority") ? (fields["priority"] as? Int) : nil,
+                note: fields.keys.contains("note") ? ((fields["note"] as? String).flatMap { $0.isEmpty ? nil : $0 }) : nil
+            )
+        }
+        let resumed = (fields["disabled"] as? Bool) == false
+        reconcileCredentialsInBackground(refreshQuotaFor: resumed ? credential.id : nil)
+    }
+
+    func refreshCredential(_ credential: CredentialSummary) async throws {
+        guard mutatingAccounts[credential.id] == nil else { return }
+        mutatingAccounts[credential.id] = .refresh
+        defer { mutatingAccounts.removeValue(forKey: credential.id) }
+        try await withAuthenticatedClient { client in
+            try await client.refreshCredential(credential)
+        }
+        reconcileCredentialsInBackground(refreshQuotaFor: credential.id)
+    }
+
+    func resetCooldown(_ credential: CredentialSummary) async throws {
+        guard mutatingAccounts[credential.id] == nil else { return }
+        mutatingAccounts[credential.id] = .cooldown
+        defer { mutatingAccounts.removeValue(forKey: credential.id) }
+        try await withAuthenticatedClient { client in
+            try await client.resetCooldown(credential)
+        }
+        updateCredentialLocally(credential.id) { $0.updating(cooldownCount: 0) }
+        reconcileCredentialsInBackground()
     }
 
     func startOAuth(_ credential: CredentialSummary) async throws -> OAuthLogin {
-        let client = try ProxyClient(baseURL: activeURL)
-        _ = try await client.authenticate { await self.storedPassword() }
         let provider = ["anthropic": "claude", "openai": "codex"][credential.provider.lowercased()] ?? credential.provider.lowercased()
-        return try await client.startOAuth(provider: provider)
+        return try await withAuthenticatedClient { client in
+            try await client.startOAuth(provider: provider)
+        }
     }
 
     func finishOAuth(_ login: OAuthLogin, callback: String) async throws {
         guard login.dashboard == activeURL else { throw ProxyError.invalidResponse("Dashboard changed") }
-        let client = try ProxyClient(baseURL: activeURL)
-        try await client.finishOAuth(login, callback: callback)
+        try await withAuthenticatedClient { client in
+            try await client.finishOAuth(login, callback: callback)
+        }
     }
 
     func checkForUpdates() async {
@@ -622,7 +868,7 @@ final class ProxyStore: ObservableObject {
         lastUpdateCheck = Date()
         updateStatus = "Checking…"
         do {
-            let client = try ProxyClient(baseURL: activeURL)
+            let client = try sharedClient()
             let version = try await client.versionInfo(preview: preferences.previews)
             guard generation == ticket else { return }
             let current = version.current ?? snapshot?.serverVersion ?? "—"

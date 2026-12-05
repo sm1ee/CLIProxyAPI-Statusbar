@@ -63,6 +63,56 @@ enum CredentialState: String {
     case unknown
 }
 
+enum ProviderKind: Hashable {
+    case claude
+    case codex
+    case copilot
+    case gemini
+    case antigravity
+    case xai
+    case qwen
+    case kimi
+    case other(String)
+
+    init(rawProvider: String) {
+        let normalized = rawProvider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch normalized {
+        case "claude", "anthropic":
+            self = .claude
+        case "codex", "openai", "chatgpt":
+            self = .codex
+        case "copilot", "github-copilot", "github_copilot":
+            self = .copilot
+        case "gemini", "gemini-cli", "gemini_cli", "google":
+            self = .gemini
+        case "antigravity":
+            self = .antigravity
+        case "xai", "grok":
+            self = .xai
+        case "qwen":
+            self = .qwen
+        case "kimi":
+            self = .kimi
+        default:
+            self = .other(normalized.isEmpty ? "unknown" : normalized)
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .claude: return "Claude"
+        case .codex: return "Codex"
+        case .copilot: return "Copilot"
+        case .gemini: return "Gemini"
+        case .antigravity: return "Antigravity"
+        case .xai: return "Grok"
+        case .qwen: return "Qwen"
+        case .kimi: return "Kimi"
+        case .other(let raw): return raw.capitalized
+        }
+    }
+}
+
 struct CredentialSummary: Identifiable, Equatable {
     let id: String
     let name: String
@@ -78,8 +128,12 @@ struct CredentialSummary: Identifiable, Equatable {
     let priority: Int?
     let runtimeRequests: Int?
     let runtimeFailures: Int?
+    let cooldownCount: Int
+    let plan: String?
 
     var displayName: String { detail == provider ? name : detail }
+    var inCooldown: Bool { cooldownCount > 0 && !disabled }
+    var providerKind: ProviderKind { ProviderKind(rawProvider: provider) }
 
     init(json: [String: Any], position: Int) {
         let name = (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -97,12 +151,17 @@ struct CredentialSummary: Identifiable, Equatable {
         let metadata = json["metadata"] as? [String: Any]
         let idToken = json["id_token"] as? [String: Any]
         accountID = (json["chatgpt_account_id"] ?? metadata?["chatgpt_account_id"] ?? idToken?["chatgpt_account_id"]) as? String
+        let rawPlan = (json["chatgpt_plan_type"] ?? json["plan_type"] ?? json["planType"] ?? json["plan"]
+            ?? metadata?["chatgpt_plan_type"] ?? metadata?["plan_type"] ?? metadata?["plan"]
+            ?? idToken?["chatgpt_plan_type"]) as? String
+        plan = formatPlanName(rawPlan)
         self.id = authIndex ?? (json["id"] as? String) ?? "\(self.provider):\(self.name)"
         note = ((json["note"] ?? metadata?["note"]) as? String).flatMap { $0.isEmpty ? nil : $0 }
         priority = (json["priority"] as? Int) ?? (json["priority"] as? String).flatMap(Int.init)
         let success = json["success"] as? Int
         runtimeFailures = (json["failed"] ?? json["failure"]) as? Int
         runtimeRequests = zipCounts(success, runtimeFailures)
+        cooldownCount = (json["cooldowns"] as? [Any])?.count ?? 0
         let status = ((json["status"] ?? json["state"]) as? String ?? "").lowercased()
         disabled = json["disabled"] as? Bool == true || status == "disabled"
         let reason = (json["status_message"] as? String ?? "").lowercased()
@@ -115,6 +174,64 @@ struct CredentialSummary: Identifiable, Equatable {
         } else {
             state = .unknown
         }
+    }
+
+    init(
+        id: String, name: String, provider: String, detail: String, state: CredentialState,
+        authIndex: String?, accountID: String?, quotaPlugin: String?, disabled: Bool,
+        requiresLogin: Bool, note: String?, priority: Int?, runtimeRequests: Int?,
+        runtimeFailures: Int?, cooldownCount: Int, plan: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.provider = provider
+        self.detail = detail
+        self.state = state
+        self.authIndex = authIndex
+        self.accountID = accountID
+        self.quotaPlugin = quotaPlugin
+        self.disabled = disabled
+        self.requiresLogin = requiresLogin
+        self.note = note
+        self.priority = priority
+        self.runtimeRequests = runtimeRequests
+        self.runtimeFailures = runtimeFailures
+        self.cooldownCount = cooldownCount
+        self.plan = plan
+    }
+
+    func updating(
+        disabled: Bool? = nil,
+        priority: Int?? = nil,
+        note: String?? = nil,
+        cooldownCount: Int? = nil
+    ) -> CredentialSummary {
+        let nextDisabled = disabled ?? self.disabled
+        let nextState: CredentialState = {
+            if let disabled {
+                if disabled { return .unavailable }
+                return requiresLogin ? .unavailable : .available
+            }
+            return state
+        }()
+        return CredentialSummary(
+            id: id,
+            name: name,
+            provider: provider,
+            detail: detail,
+            state: nextState,
+            authIndex: authIndex,
+            accountID: accountID,
+            quotaPlugin: quotaPlugin,
+            disabled: nextDisabled,
+            requiresLogin: requiresLogin,
+            note: note ?? self.note,
+            priority: priority ?? self.priority,
+            runtimeRequests: runtimeRequests,
+            runtimeFailures: runtimeFailures,
+            cooldownCount: cooldownCount ?? self.cooldownCount,
+            plan: plan
+        )
     }
 }
 
@@ -306,8 +423,11 @@ struct AccountQuota: Equatable {
         }
         windows = rows
         let subscription = json["subscription"] as? [String: Any]
-        plan = (json["plan_type"] ?? json["planType"] ?? json["copilot_plan"]
+        let claudeProfile = json["claude_profile"] as? [String: Any]
+        let rawPlan = parseClaudeProfilePlan(claudeProfile)
+            ?? (json["plan_type"] ?? json["planType"] ?? json["copilot_plan"]
                 ?? subscription?["plan"] ?? subscription?["tierName"] ?? subscription?["tier_name"]) as? String
+        plan = formatPlanName(rawPlan)
         let credits = json["credits"] as? [String: Any]
         balance = credits?["unlimited"] as? Bool == true ? "Unlimited"
             : quotaNumber(credits?["balance"]).map { "\($0.formatted()) credits" }
@@ -333,4 +453,204 @@ private func quotaDate(_ value: Any?) -> Date? {
         ?? ISO8601DateFormatter.standard.date(from: raw) { return date }
     guard let number = quotaNumber(value), number > 0 else { return nil }
     return Date(timeIntervalSince1970: number > 100_000_000_000 ? number / 1000 : number)
+}
+
+func formatPlanName(_ raw: String?) -> String? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+    let lower = trimmed.lowercased().replacingOccurrences(of: "-", with: "_")
+    if lower.contains("max_20x") || lower.contains("max 20x") { return "Max 20x" }
+    if lower.contains("max_5x") || lower.contains("max 5x") { return "Max 5x" }
+    switch lower {
+    case "max", "claude_max": return "Max"
+    case "pro", "claude_pro": return "Pro"
+    case "plus": return "Plus"
+    case "team", "claude_team": return "Team"
+    case "enterprise", "claude_enterprise": return "Enterprise"
+    case "free": return "Free"
+    case "business": return "Business"
+    case "individual": return "Individual"
+    default:
+        return trimmed.replacingOccurrences(of: "_", with: " ").capitalized
+    }
+}
+
+func parseClaudeProfilePlan(_ profile: [String: Any]?) -> String? {
+    guard let profile else { return nil }
+    let account = profile["account"] as? [String: Any]
+    let org = profile["organization"] as? [String: Any]
+    if let tier = (org?["rate_limit_tier"] ?? org?["rateLimitTier"]) as? String {
+        let lower = tier.lowercased()
+        if lower.contains("20x") { return "Max 20x" }
+        if lower.contains("5x") { return "Max 5x" }
+    }
+    func boolFlag(_ value: Any?) -> Bool? {
+        if let flag = value as? Bool { return flag }
+        if let str = value as? String {
+            switch str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "1", "yes": return true
+            case "false", "0", "no": return false
+            default: return nil
+            }
+        }
+        return nil
+    }
+    let hasMax = boolFlag(account?["has_claude_max"] ?? account?["hasClaudeMax"])
+    let hasPro = boolFlag(account?["has_claude_pro"] ?? account?["hasClaudePro"])
+    if hasMax == true { return "Max" }
+    if hasPro == true { return "Pro" }
+    let orgType = ((org?["organization_type"] ?? org?["organizationType"]) as? String ?? "").lowercased()
+    let subStatus = ((org?["subscription_status"] ?? org?["subscriptionStatus"]) as? String ?? "").lowercased()
+    if orgType == "claude_enterprise" && (subStatus.isEmpty || subStatus == "active") { return "Enterprise" }
+    if orgType == "claude_team" && (subStatus.isEmpty || subStatus == "active") { return "Team" }
+    if hasMax == false && hasPro == false { return "Free" }
+    return nil
+}
+
+func resolvedPlan(credential: CredentialSummary, quota: AccountQuota?) -> String? {
+    quota?.plan ?? credential.plan
+}
+
+/// Groups credentials by provider while preserving both first-seen provider order and per-provider account order.
+func groupAccountsByProvider(_ accounts: [CredentialSummary]) -> [(provider: ProviderKind, accounts: [CredentialSummary])] {
+    var order: [ProviderKind] = []
+    var grouped: [ProviderKind: [CredentialSummary]] = [:]
+    for account in accounts {
+        let kind = account.providerKind
+        if grouped[kind] == nil {
+            order.append(kind)
+            grouped[kind] = []
+        }
+        grouped[kind]?.append(account)
+    }
+    return order.compactMap { kind in
+        grouped[kind].map { (kind, $0) }
+    }
+}
+
+func formatQuotaPercent(_ value: Double) -> String {
+    guard value.isFinite else { return "0%" }
+    return "\(Int(min(max(value.rounded(), 0), 100)))%"
+}
+
+func isCountedForQuota(_ credential: CredentialSummary) -> Bool {
+    !credential.disabled && !credential.requiresLogin
+}
+
+func accountEmailPrefix(_ value: String?) -> String? {
+    guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+    if let at = value.firstIndex(of: "@") {
+        let prefix = String(value[..<at])
+        return prefix.isEmpty ? value : prefix
+    }
+    if value.hasSuffix(".json") {
+        return String(value.dropLast(5))
+    }
+    return value
+}
+
+/// Truncates an account label so it fits cleanly above the status-bar meter bar, ending with `..`.
+func accountMeterLabel(_ value: String?, maxWidth: CGFloat, width: (String) -> CGFloat) -> String? {
+    guard let value, !value.isEmpty else { return nil }
+    guard width(value) > maxWidth else { return value }
+    let marker = ".."
+    var kept = ""
+    for character in value {
+        let candidate = kept + String(character)
+        guard width(candidate + marker) <= maxWidth else { break }
+        kept = candidate
+    }
+    while kept.hasSuffix(".") {
+        kept.removeLast()
+    }
+    return kept + marker
+}
+
+enum RoutingPriorityTone: Equatable {
+    case neutral
+    case burnFirst
+    case preserve
+}
+
+struct RoutingPriorityPresentation: Equatable {
+    let label: String
+    let tone: RoutingPriorityTone
+    let symbolName: String?
+}
+
+/// Cycles EasyCLIProxyAPI numeric priority across three quick presets: Normal (0) -> High (+1) -> Low (-1) -> Normal (0).
+func nextRoutingPriority(after priority: Int?) -> Int {
+    let current = priority ?? 0
+    if current == 0 { return 1 }
+    if current > 0 { return -1 }
+    return 0
+}
+
+func routingPriorityPresentation(_ priority: Int?) -> RoutingPriorityPresentation {
+    let value = priority ?? 0
+    if value > 0 {
+        return RoutingPriorityPresentation(label: value == 1 ? "Priority +1" : "Priority +\(value)", tone: .burnFirst, symbolName: "flame.fill")
+    }
+    if value < 0 {
+        return RoutingPriorityPresentation(label: "Priority \(value)", tone: .preserve, symbolName: "shield")
+    }
+    return RoutingPriorityPresentation(label: "Normal", tone: .neutral, symbolName: nil)
+}
+
+// MARK: - App versions and self-update verification
+
+func compareVersions(_ lhs: String, _ rhs: String) -> ComparisonResult {
+    func split(_ value: String) -> (core: [Int], pre: [String]) {
+        var text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("v") || text.hasPrefix("V") {
+            text.removeFirst()
+        }
+        text = String(text.split(separator: "+", maxSplits: 1).first ?? "")
+        let parts = text.split(separator: "-", maxSplits: 1).map(String.init)
+        let core = (parts.first ?? "").split(separator: ".").map { Int($0) ?? 0 }
+        let pre = parts.count > 1 ? parts[1].split(separator: ".").map(String.init) : []
+        return (core, pre)
+    }
+    let a = split(lhs), b = split(rhs)
+    for index in 0..<max(a.core.count, b.core.count, 3) {
+        let x = index < a.core.count ? a.core[index] : 0
+        let y = index < b.core.count ? b.core[index] : 0
+        if x != y {
+            return x < y ? .orderedAscending : .orderedDescending
+        }
+    }
+    switch (a.pre.isEmpty, b.pre.isEmpty) {
+    case (true, true): return .orderedSame
+    case (true, false): return .orderedDescending
+    case (false, true): return .orderedAscending
+    case (false, false):
+        for index in 0..<max(a.pre.count, b.pre.count) {
+            guard index < a.pre.count else { return .orderedAscending }
+            guard index < b.pre.count else { return .orderedDescending }
+            let x = a.pre[index], y = b.pre[index]
+            if x == y { continue }
+            if let xi = Int(x), let yi = Int(y) {
+                return xi < yi ? .orderedAscending : .orderedDescending
+            }
+            return x < y ? .orderedAscending : .orderedDescending
+        }
+        return .orderedSame
+    }
+}
+
+func isNewerVersion(_ candidate: String, than current: String) -> Bool {
+    compareVersions(candidate, current) == .orderedDescending
+}
+
+func isAppUpdateAsset(_ name: String) -> Bool {
+    name.hasPrefix("CLIProxyAPIStatusBar-") && name.hasSuffix(".dmg")
+}
+
+func sha256FromDigest(_ digest: String?) -> String? {
+    guard let digest, digest.lowercased().hasPrefix("sha256:") else { return nil }
+    let hex = String(digest.dropFirst(7)).lowercased()
+    return hex.count == 64 && hex.allSatisfy(\.isHexDigit) ? hex : nil
+}
+
+func canSelfUpdate(bundlePath: String) -> Bool {
+    bundlePath.hasSuffix(".app") && !bundlePath.hasPrefix("/Volumes/") && !bundlePath.contains("/AppTranslocation/")
 }

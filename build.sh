@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_NAME="CLIProxyAPIStatusBar"
-APP_VERSION="$(cat "${ROOT_DIR}/VERSION")"
+APP_VERSION="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
 APP_DIR="${ROOT_DIR}/build/${APP_NAME}.app"
 MACOS_DIR="${APP_DIR}/Contents/MacOS"
 mkdir -p "${MACOS_DIR}"
@@ -17,12 +17,13 @@ esac
 
 build_binary() {
   xcrun swiftc -O -parse-as-library -target "$1-apple-macos13.0" \
-  "${ROOT_DIR}/StatusBarLogic.swift" \
-  "${ROOT_DIR}/CLIProxyAPIStatusBar.swift" \
-  "${ROOT_DIR}/GlobalHotKey.swift" \
-  "${ROOT_DIR}/CodexLBStyle.swift" \
-  -framework SwiftUI -framework AppKit -framework Foundation -framework Security -framework ServiceManagement -framework UserNotifications -framework Carbon \
-  -o "$2"
+    "${ROOT_DIR}/StatusBarLogic.swift" \
+    "${ROOT_DIR}/CLIProxyAPIStatusBar.swift" \
+    "${ROOT_DIR}/AppUpdater.swift" \
+    "${ROOT_DIR}/GlobalHotKey.swift" \
+    "${ROOT_DIR}/CodexLBStyle.swift" \
+    -framework SwiftUI -framework AppKit -framework Foundation -framework Security -framework ServiceManagement -framework UserNotifications -framework Carbon \
+    -o "$2"
 }
 
 if [[ "${#architectures[@]}" -eq 1 ]]; then
@@ -49,9 +50,10 @@ cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>${APP_VERSION}</string>
   <key>LSUIElement</key><true/>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>Connect to the CLI Proxy API dashboard on your local network.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
 </dict></plist>
 PLIST
-codesign --force --sign - "${APP_DIR}" >/dev/null
+codesign --force --deep --sign - "${APP_DIR}" >/dev/null
 printf '%s\n' "${APP_DIR}"
