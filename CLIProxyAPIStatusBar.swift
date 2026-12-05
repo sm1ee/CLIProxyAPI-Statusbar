@@ -653,6 +653,7 @@ struct ProxyPreferences: Codable, Equatable {
     var showSparkline = false
     var showFiveHours = true
     var showWeekly = true
+    var showFable = true
     var attentionOnly = false
     var shortcut = false
     var alerts = true
@@ -664,6 +665,30 @@ struct ProxyPreferences: Codable, Equatable {
     var period: UsagePeriod { UsagePeriod(rawValue: periodRaw) ?? .week }
     var meter: MeterStyle { MeterStyle(rawValue: meterRaw) ?? .combined }
     var colors: MeterColors { MeterColors(rawValue: colorsRaw) ?? .full }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        themeRaw = try c.decodeIfPresent(String.self, forKey: .themeRaw) ?? ProxyTheme.system.rawValue
+        brightness = try c.decodeIfPresent(Double.self, forKey: .brightness) ?? 1.0
+        chartRaw = try c.decodeIfPresent(String.self, forKey: .chartRaw) ?? UsageChartStyle.area.rawValue
+        sortRaw = try c.decodeIfPresent(String.self, forKey: .sortRaw) ?? AccountSort.lowest.rawValue
+        periodRaw = try c.decodeIfPresent(String.self, forKey: .periodRaw) ?? UsagePeriod.week.rawValue
+        meterRaw = try c.decodeIfPresent(String.self, forKey: .meterRaw) ?? MeterStyle.combined.rawValue
+        colorsRaw = try c.decodeIfPresent(String.self, forKey: .colorsRaw) ?? MeterColors.full.rawValue
+        showUsage = try c.decodeIfPresent(Bool.self, forKey: .showUsage) ?? true
+        showMeter = try c.decodeIfPresent(Bool.self, forKey: .showMeter) ?? true
+        showSparkline = try c.decodeIfPresent(Bool.self, forKey: .showSparkline) ?? false
+        showFiveHours = try c.decodeIfPresent(Bool.self, forKey: .showFiveHours) ?? true
+        showWeekly = try c.decodeIfPresent(Bool.self, forKey: .showWeekly) ?? true
+        showFable = try c.decodeIfPresent(Bool.self, forKey: .showFable) ?? true
+        attentionOnly = try c.decodeIfPresent(Bool.self, forKey: .attentionOnly) ?? false
+        shortcut = try c.decodeIfPresent(Bool.self, forKey: .shortcut) ?? false
+        alerts = try c.decodeIfPresent(Bool.self, forKey: .alerts) ?? true
+        checkUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkUpdates) ?? true
+        previews = try c.decodeIfPresent(Bool.self, forKey: .previews) ?? false
+    }
 }
 
 @MainActor
@@ -1086,6 +1111,7 @@ struct SettingsView: View {
             row("Windows:") {
                 Toggle("5h", isOn: $store.preferences.showFiveHours)
                 Toggle("Weekly", isOn: $store.preferences.showWeekly)
+                Toggle("Fable / Mythos", isOn: $store.preferences.showFable)
             }
             row("Chart:") { picker(UsageChartStyle.allCases, $store.preferences.chartRaw) }
             row("Sort:") { picker(AccountSort.allCases, $store.preferences.sortRaw) }

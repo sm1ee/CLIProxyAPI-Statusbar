@@ -30,7 +30,7 @@ Requires macOS 13 or later and a running EasyCLIProxyAPI server. After installin
 ## Features
 
 **Menu bar**
-- **Provider-grouped per-account meters** (`Per account` / `Per account + name`) — groups active accounts by provider with one official vector logo per group and a subtle divider between providers, showing split 5h/Weekly bars, the tightest remaining percentage beside each bar, and truncated account names above.
+- **Provider-grouped per-account meters** (`Per account` / `Per account + name`) — groups active accounts by provider with one official vector logo per group and a subtle divider between providers, showing split `5h`/`Weekly` bars (or `Weekly`/`Fable` on Claude Ultra), the tightest remaining percentage with its window tag (`5h`, `W`, `F`) beside each bar, and truncated account names above.
 - **Combined meters & sparkline** — switch between `Combined`, `Combined + percent`, `Per account`, and `Per account + name`, with an optional token-usage sparkline.
 - **Color modes** — `Full Color` (default: green `>=70%`, amber `30–69%`, red `<30%`), `Warnings Only`, `Usage Only`, or `Monochrome`.
 - **Quick actions** — right-click (or Control-click) any account bar in the menu bar to open its actions menu; press `⌥⌘P` to open the main menu from anywhere.

@@ -230,6 +230,15 @@ struct StatusBarLogicTests {
         if case .codexCredit(let cid) = codexWithResets.resetOptions[0].kind {
             assert(cid == "cred_soonest")
         } else { assertionFailure("Expected codexCredit") }
+
+        // Menu-bar split-bar selection for Ultra (Weekly + Fable / Mythos -> W / F) & Pro (5h + W)
+        let ultraBar = selectMenuBarWindows(from: ultraQuota.windows, showFiveHours: true, showWeekly: true, showFable: true)
+        assert(ultraBar.count == 2 && ultraBar[0].tag == "W" && ultraBar[0].remaining == 17.0)
+        assert(ultraBar[1].tag == "F" && ultraBar[1].remaining == 0.0)
+        let ultraBarNoFable = selectMenuBarWindows(from: ultraQuota.windows, showFiveHours: true, showWeekly: true, showFable: false)
+        assert(ultraBarNoFable.count == 1 && ultraBarNoFable[0].tag == "W" && ultraBarNoFable[0].remaining == 17.0)
+        let maxBar = selectMenuBarWindows(from: maxQuota.windows, showFiveHours: true, showWeekly: true, showFable: true)
+        assert(maxBar.count == 2 && maxBar[0].tag == "5h" && maxBar[1].tag == "W")
         let codexCred = CredentialSummary(json: [
             "name": "codex.json", "provider": "codex", "email": "bob@example.com", "chatgpt_plan_type": "plus"
         ], position: 0)

@@ -1158,7 +1158,9 @@ private final class ProxyCredentialCardView: NSView {
         contextMenuProvider: @escaping (String) -> Void
     ) {
         let filteredWindows = (accountQuota?.windows ?? []).filter { window in
-            (window.label != "5h" || preferences.showFiveHours) && (window.label != "Weekly" || preferences.showWeekly)
+            (window.label != "5h" || preferences.showFiveHours)
+                && (window.label != "Weekly" || preferences.showWeekly)
+                && (window.label != "Fable / Mythos" || preferences.showFable)
         }
         let thirdWindow = filteredWindows.count > 2 ? filteredWindows[2] : nil
         let resetOptions = credential.disabled ? [] : (accountQuota?.resetOptions ?? [])
@@ -2453,23 +2455,20 @@ private final class ProxyAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
                     providerGroups = groupAccountsByProvider(visible).map { group in
                         let cells = group.accounts.map { account -> StatusBarAccountCell in
                             let quotaWindows = store.quotas[account.id]?.windows ?? []
-                            var labeledWindows: [(String, Double)] = enabledLabels.compactMap { label in
-                                guard let remaining = quotaWindows.first(where: { $0.label == label })?.remaining else { return nil }
-                                return (label == "Weekly" ? "W" : label, remaining)
-                            }
-                            if labeledWindows.isEmpty {
-                                labeledWindows = Array(quotaWindows.compactMap { w in
-                                    w.remaining.map { (w.label == "Weekly" ? "W" : w.label, $0) }
-                                }.prefix(2))
-                            }
-                            let tightest = labeledWindows.min { $0.1 < $1.1 }
-                            let bottleneckLabel = labeledWindows.count > 1 ? tightest?.0 : nil
+                            let labeledWindows = selectMenuBarWindows(
+                                from: quotaWindows,
+                                showFiveHours: preferences.showFiveHours,
+                                showWeekly: preferences.showWeekly,
+                                showFable: preferences.showFable
+                            )
+                            let tightest = labeledWindows.min { $0.remaining < $1.remaining }
+                            let bottleneckLabel = labeledWindows.count > 1 ? tightest?.tag : nil
                             let rawLabel = account.note ?? accountEmailPrefix(account.displayName) ?? account.displayName
                             let truncated = accountMeterLabel(rawLabel, maxWidth: AccountMeterMetrics.barWidth, width: AccountMeterMetrics.labelWidth)
                             return StatusBarAccountCell(
                                 accountId: account.id,
-                                value: tightest?.1,
-                                windows: labeledWindows.map { Optional($0.1) },
+                                value: tightest?.remaining,
+                                windows: labeledWindows.map { Optional($0.remaining) },
                                 label: truncated,
                                 bottleneckLabel: bottleneckLabel
                             )

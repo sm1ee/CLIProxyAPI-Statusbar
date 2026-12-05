@@ -772,6 +772,47 @@ func groupAccountsByProvider(_ accounts: [CredentialSummary]) -> [(provider: Pro
     }
 }
 
+/// Short menu-bar tag for a quota window label (displayed stacked above the tightest percentage).
+func menuBarWindowTag(for label: String) -> String {
+    switch label {
+    case "5h": return "5h"
+    case "Weekly": return "W"
+    case "Fable / Mythos", "Fable": return "F"
+    default: return label
+    }
+}
+
+/// Selects up to 2 menu-bar windows (with short bottleneck tags) for an account:
+/// - Pro (5h + Weekly) -> `[("5h", ...), ("W", ...)]`
+/// - Ultra (Weekly + Fable / Mythos) -> `[("W", ...), ("F", ...)]`
+/// - Max (5h + Weekly + Fable / Mythos) -> first 2 enabled windows (`5h`, `W`, or `W`, `F` if 5h is hidden)
+func selectMenuBarWindows(
+    from windows: [QuotaWindow],
+    showFiveHours: Bool,
+    showWeekly: Bool,
+    showFable: Bool
+) -> [(tag: String, remaining: Double)] {
+    let preferredLabels = [
+        (showFiveHours, "5h"),
+        (showWeekly, "Weekly"),
+        (showFable, "Fable / Mythos"),
+    ].filter(\.0).map(\.1)
+
+    var selected: [(tag: String, remaining: Double)] = []
+    for label in preferredLabels {
+        guard selected.count < 2 else { break }
+        if let remaining = windows.first(where: { $0.label == label })?.remaining {
+            selected.append((menuBarWindowTag(for: label), remaining))
+        }
+    }
+    if selected.isEmpty {
+        selected = Array(windows.compactMap { w in
+            w.remaining.map { (menuBarWindowTag(for: w.label), $0) }
+        }.prefix(2))
+    }
+    return selected
+}
+
 func formatQuotaPercent(_ value: Double) -> String {
     guard value.isFinite else { return "0%" }
     return "\(Int(min(max(value.rounded(), 0), 100)))%"
